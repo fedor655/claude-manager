@@ -5,12 +5,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import * as P from '../src/policy.mjs'
 import * as U from '../src/usage.mjs'
 import * as S from '../src/share.mjs'
 import * as V from '../src/view.mjs'
 import * as G from '../src/settings.mjs'
 import * as C from '../src/chats.mjs'
+import * as R from '../src/rows.mjs'
 
 const H = 3600e3, DAY = 24 * H, T = Date.parse('2026-12-23T08:00:00Z')
 const ON = P.cleanConfig({ on: true, five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 } })
@@ -484,4 +487,66 @@ test('electricity: from tokens, also for weeks saved by earlier versions', () =>
 test('the price of a kilowatt-hour is optional', () => {
   assert.equal(P.cleanConfig({ kwhPrice: 5.2 }).kwhPrice, 5.2)
   for (const bad of [undefined, null, 0, -1, '5', NaN]) assert.equal(P.cleanConfig({ kwhPrice: bad }).kwhPrice, null)
+})
+
+// --- Colors in the sidebar of the Claude app ---
+
+test('a row of the sidebar is found by its title', () => {
+  const s = (id, title, usedAt, more = {}) => ({ id, chat: 'c' + id, title, usedAt, isArchived: false, ...more })
+  const titles = R.byTitle([s('1', 'Bus', 10), s('1', 'Bus', 30, { chat: 'later copy' }), s('2', 'Bus', 20), s('3', 'Bus (site)', 5), s('4', 'Old', 50, { isArchived: true }), s('5', '', 60)])
+  assert.deepEqual(titles.get('Bus').map(c => c.chat), ['later copy', 'c2'], 'one chat saved twice is still one chat')
+  assert.deepEqual([...titles.keys()].sort(), ['Bus', 'Bus (site)'])
+  const find = rows => Object.fromEntries(Object.entries(R.findChats(rows, titles)).map(([k, c]) => [k, c.chat]))
+  const rows = [{ key: 'a', name: 'Bus', isTitle: true }, { key: 'b', name: 'Bus (site) Forked from Bus', isTitle: false }, { key: 'c', name: 'Bus', isTitle: true }, { key: 'd', name: 'Bus', isTitle: true }]
+  assert.deepEqual(find(rows), { a: 'later copy', b: 'c3', c: 'c2' }, 'same titles go by the last use, an extra row stays without colors')
+  assert.deepEqual(find([{ key: 'a', name: 'Bus 2', isTitle: true }]), {}, 'a title that is known for sure is not shortened')
+  assert.deepEqual(find([{ key: 'a', name: 'Bus  Running', isTitle: false }]), { a: 'later copy' })
+  assert.deepEqual(find([{ key: 'a', name: '', isTitle: false }, { key: 'b', name: 'New', isTitle: false }]), {})
+})
+test('only changed files of the app are read again', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-pause-rows-')), file = path.join(dir, 'account', 'local_1.json')
+  fs.mkdirSync(path.dirname(file))
+  const save = (title, time) => { fs.writeFileSync(file, title === null ? '{"sessionId":' : JSON.stringify({ sessionId: 'local_1', cliSessionId: 'x', title, lastActivityAt: 5 })); fs.utimesSync(file, time, time) }
+  save(' Bus  2 ', 100)
+  fs.writeFileSync(path.join(dir, 'other.json'), '{}')
+  const first = R.readSessions([dir, path.join(dir, 'missing')])
+  assert.deepEqual([...first.values()].map(s => [s.id, s.chat, s.title, s.usedAt, s.isArchived]), [['local_1', 'x', 'Bus 2', 5, false]])
+  assert.equal(R.readSessions([dir], first).get(file), first.get(file), 'unchanged')
+  save('Car', 200)
+  const second = R.readSessions([dir], first)
+  assert.equal(second.get(file).title, 'Car')
+  save(null, 300)
+  assert.equal(R.readSessions([dir], second).get(file).title, 'Car', 'half a file: the app is writing it')
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(R.readSessions([dir], second).size, 0)
+})
+test('percent for the next message in a cold and in a warm chat', () => {
+  const s = R.shares(500000, 'claude-opus-5-6', { models: { 'claude-opus-5-6': 2 }, any: 3 })
+  assert.ok(Math.abs(s.cold - 1) < 1e-9 && Math.abs(s.warm - 0.025) < 1e-9)
+  assert.equal(R.shares(500000, null, { models: {}, any: 3 }).cold, 1.5)
+  assert.deepEqual(R.shares(500000, 'claude-opus-5-6', null), { cold: null, warm: null })
+})
+test('the feeder answers about the rows, notices changes and ends with its input', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-pause-feed-')), at = (...p) => { const f = path.join(home, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); return f }
+  const now = Date.now(), transcript = at('claude', 'projects', 'p', CHAT + '.jsonl')
+  fs.writeFileSync(at('app', 'Claude', 'claude-code-sessions', 'a', 'b', 'local_1.json'), JSON.stringify({ sessionId: 'local_1', cliSessionId: CHAT, title: 'Автобус', model: 'claude-opus-5-6', lastActivityAt: now }))
+  fs.mkdirSync(path.join(home, 'app', 'Claude', 'local-agent-mode-sessions'))
+  fs.writeFileSync(transcript, answer(now - 2 * H, 300000) + '\n')
+  fs.writeFileSync(at('claude', 'limit-pause', 'rates.json'), '{"models":{},"any":2}')
+  const feeder = spawn(process.execPath, [fileURLToPath(new URL('../src/rows.mjs', import.meta.url)), path.join(home, 'claude', 'limit-pause')], { env: { ...process.env, APPDATA: path.join(home, 'app'), LOCALAPPDATA: home }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const ended = new Promise(done => feeder.on('exit', done)), lines = [], waiting = []
+  let rest = ''
+  feeder.stdout.setEncoding('utf8').on('data', d => { const parts = (rest + d).split('\n'); rest = parts.pop(); for (const p of parts) (waiting.shift() ?? (x => lines.push(x)))(JSON.parse(p)) })
+  const next = () => lines.shift() ?? new Promise(done => waiting.push(done))
+  feeder.stdin.write(JSON.stringify([{ key: '0 Автобус', name: 'Автобус', isTitle: true }, { key: '0 New', name: 'New', isTitle: false }]) + '\n')
+  const first = await next()
+  assert.deepEqual(Object.keys(first), ['0 Автобус'])
+  assert.deepEqual([first['0 Автобус'].tokens, first['0 Автобус'].coldAt, first['0 Автобус'].isReady], [300000, now - H, false])
+  assert.ok(Math.abs(first['0 Автобус'].cold - 0.6) < 1e-9)
+  fs.appendFileSync(transcript, answer(now, 310000) + '\n')
+  const second = await next()
+  assert.deepEqual([second['0 Автобус'].tokens, second['0 Автобус'].coldAt], [310000, now + H])
+  feeder.stdin.end()
+  assert.equal(await ended, 0)
+  fs.rmSync(home, { recursive: true, force: true })
 })

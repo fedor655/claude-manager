@@ -40,7 +40,8 @@ export function lastRequest(lines) {
   return found && Number.isFinite(found.t) ? found : null
 }
 
-function readEnd(file, size) {
+// The last request of a transcript, read from its end.
+export function readEnd(file, size) {
   const fd = fs.openSync(file, 'r')
   try {
     for (let look = FIRST_LOOK; ; look *= 4) {
@@ -53,6 +54,13 @@ function readEnd(file, size) {
   } finally { fs.closeSync(fd) }
 }
 
+// When a chat cools down. An open chat with the mod knows that better than its transcript, if its report is fresh.
+// isReady: Claude Code has already prepared a summary for the next message, so coming back is cheap even when it is cold.
+export function cooling(last, report, now) {
+  const isFresh = Boolean(report) && now - report.time < 3 * MINUTE
+  return { coldAt: isFresh && n(report.expiresAt) ? Math.max(report.expiresAt, last.t) : last.t + last.ttl, isReady: isFresh && report.hasSummary === true }
+}
+
 // Big chats of the last days, the latest first. reports: what open chats with the mod say about themselves, by chat id.
 export function readChats({ transcripts, reports = {}, titles, now }) {
   const out = new Map()
@@ -62,11 +70,8 @@ export function readChats({ transcripts, reports = {}, titles, now }) {
     let last
     try { last = readEnd(file, size) } catch { continue } // busy or deleted: it will be there next time
     if (!last || now - last.t > SHOW_DAYS * DAY || last.tokens < BIG_CHAT || (out.get(id)?.usedAt ?? 0) > last.t) continue
-    const report = reports[id], isFresh = report && now - report.time < 3 * MINUTE
-    const coldAt = isFresh && n(report.expiresAt) ? Math.max(report.expiresAt, last.t) : last.t + last.ttl
-    const isCold = now >= coldAt
-    // Claude Code has already prepared a summary for the next message, so coming back is cheap.
-    if (isCold && isFresh && report.hasSummary === true) { out.delete(id); continue }
+    const { coldAt, isReady } = cooling(last, reports[id], now), isCold = now >= coldAt
+    if (isCold && isReady) { out.delete(id); continue }
     out.set(id, { id, title: titles[id] ?? null, model: last.model, tokens: last.tokens, usedAt: last.t, coldAt, isCold, isShort: last.ttl < HOUR })
   }
   return [...out.values()].sort((a, b) => b.usedAt - a.usedAt)

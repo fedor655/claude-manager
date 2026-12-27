@@ -22,12 +22,16 @@ New-Item -ItemType Directory -Force $app, (Join-Path $app 'waiting') | Out-Null
 $build = Join-Path ([IO.Path]::GetTempPath()) ("limit-pause-" + [guid]::NewGuid().ToString('N') + '.exe')
 & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 "/out:$build" "/win32icon:$src\icon.ico" "/win32manifest:$src\app.manifest" `
     "/resource:$src\panel.xaml,panel.xaml" "/resource:$src\limit.xaml,limit.xaml" `
-    "/r:$net\WPF\PresentationFramework.dll" "/r:$net\WPF\PresentationCore.dll" "/r:$net\WPF\WindowsBase.dll" "/r:$net\WPF\UIAutomationTypes.dll" `
-    "/r:$net\System.Xaml.dll" "/r:$net\System.Web.Extensions.dll" "$src\Panel.cs"
+    "/r:$net\WPF\PresentationFramework.dll" "/r:$net\WPF\PresentationCore.dll" "/r:$net\WPF\WindowsBase.dll" "/r:$net\WPF\UIAutomationTypes.dll" "/r:$net\WPF\UIAutomationClient.dll" `
+    "/r:$net\System.Xaml.dll" "/r:$net\System.Web.Extensions.dll" "$src\Panel.cs" "$src\Rows.cs"
 if ($LASTEXITCODE -ne 0) { throw 'The window did not compile.' }
+# The colors in the sidebar of the Claude app are the same program, so they are switched off for a moment.
+$stop = $null
+$hadColors = [Threading.EventWaitHandle]::TryOpenExisting('LimitPauseRowsStop', [ref]$stop)
+if ($hadColors) { [void]$stop.Set(); $stop.Dispose(); Get-Process LimitPause -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and -not $_.MainWindowTitle } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
 try { Copy-Item $build $exe -Force } catch { throw "Close the Limit Pause window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
 
-foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
+foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $app 'node.txt'), $node, $utf8)
 $config = Join-Path $app 'config.json'
@@ -63,6 +67,8 @@ $link.WorkingDirectory = $app
 $link.IconLocation = "$exe,0"
 $link.Description = 'Claude Code usage limits: pause chats and see what this PC spends'
 $link.Save()
+
+if ($hadColors) { Start-Process $exe -ArgumentList '--rows' }
 
 Write-Host "Window:   $exe"
 Write-Host "Mod:      $mod"

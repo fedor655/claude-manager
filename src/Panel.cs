@@ -48,7 +48,7 @@ class LimitRow
     public string Name;
 }
 
-class Panel
+partial class Panel
 {
     const string Fable = "seven_day_fable";
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
@@ -74,7 +74,7 @@ class Panel
     readonly Dictionary<string, RadioButton> tabs = new Dictionary<string, RadioButton>();
     readonly DispatcherTimer saveSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
     Dictionary<string, object> view;
-    bool isLoading = true, isBusy, hasConfig, isPaceOld, isHistoryOld, isEveryChat;
+    bool isLoading = true, isBusy, hasConfig, isPaceOld, isHistoryOld, isEveryChat, isShot;
     DateTime paceAt, historyAt; // when the charts were drawn
     int shift;                  // how many weeks back the history shows
     string picked, pickedName;  // the chosen column: "day:start", "week:start" or "pace:limit"
@@ -112,6 +112,7 @@ class Panel
         Find<Grid>("Bars").MouseLeave += delegate { if (isHistoryOld) ShowHistory(); };
         Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
         Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
+        OnToggle(Find<CheckBox>("ColorRows"), delegate { if (!isLoading) SwitchRows(Find<CheckBox>("ColorRows").IsChecked == true); });
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
         window.MaxHeight = SystemParameters.WorkArea.Height;
@@ -126,6 +127,9 @@ class Panel
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
             "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
             "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
+            "S_ColorRows", T("Color them in Claude", "Раскрасить в Claude"),
+            "S_ColorRowsNote", T("Colors the chats in the sidebar of the Claude app. The left half is green while a chat is warm and red once it has cooled down.\nThe right half fills up with the size of the chat, a million tokens is full. Point at a chat to see the numbers.\nAn experiment: an update of the app can break it.",
+                "Красит чаты в левой панели Claude. Левая половина зелёная, пока чат тёплый, и красная, когда он остыл.\nПравая заполняется по мере роста чата, полная — это миллион токенов. Наведи мышку на чат, чтобы увидеть цифры.\nЭто проба: обновление Claude может её сломать."),
             "S_Speed", T("Speed", "Скорость расхода"),
             "S_ByDay", T("By day", "По дням"), "S_ByWeek", T("By week", "По неделям"),
             "S_Earlier", T("One week earlier", "Неделей раньше"), "S_Later", T("One week later", "Неделей позже"),
@@ -313,6 +317,8 @@ class Panel
             isLoading = true;
             var config = Obj(Get(view, "config"));
             Find<CheckBox>("On").IsChecked = Is(config, "on");
+            Find<CheckBox>("ColorRows").IsChecked = Is(config, "rows");
+            if (Is(config, "rows") && !isShot) SwitchRows(true);
             foreach (var r in rows)
             {
                 var c = Obj(Get(config, r.Key));
@@ -918,6 +924,7 @@ class Panel
         var config = new Dictionary<string, object>();
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
+        config["rows"] = Find<CheckBox>("ColorRows").IsChecked == true;
         if (KwhPrice().HasValue) config["kwhPrice"] = KwhPrice().Value;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
         try
@@ -1038,7 +1045,7 @@ class Panel
 
     static void TakeShot(Application app, Dictionary<string, string> options, string theme)
     {
-        var panel = new Panel(theme);
+        var panel = new Panel(theme) { isShot = true };
         var data = Parse(File.ReadAllText(options["--view"], Encoding.UTF8));
         panel.window.ShowInTaskbar = false;
         panel.window.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -1069,6 +1076,8 @@ class Panel
             else if (args[i] == "light" || args[i] == "dark") theme = args[i];
             else if (args[i] == "en" || args[i] == "ru") isRussian = args[i] == "ru";
         }
+        if (Array.IndexOf(args, "--rows") >= 0) { Rows.Run(theme); return; }
+        if (options.ContainsKey("--rows-shot")) { Rows.TakeShot(options["--rows-shot"], theme); return; }
         var app = new Application();
         if (options.ContainsKey("--view")) { TakeShot(app, options, theme); return; }
 
