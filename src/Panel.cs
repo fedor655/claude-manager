@@ -1,4 +1,4 @@
-// The Limit Pause window: shows limits and spending, saves the pause settings.
+// The Claude Manager window: shows limits and spending, saves the pause settings.
 // It does not stop anything itself. Chats are held by the mod inside Claude Code, so the window can be closed.
 // The data comes from collect.mjs. To check the looks: --view data.json --shot picture.png [light|dark] [en|ru]
 // plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all.
@@ -26,8 +26,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
-[assembly: AssemblyTitle("Limit Pause")]
-[assembly: AssemblyProduct("Limit Pause")]
+[assembly: AssemblyTitle("Claude Manager")]
+[assembly: AssemblyProduct("Claude Manager")]
 [assembly: AssemblyVersion("2.5.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -92,7 +92,7 @@ class Panel
     Panel(string theme)
     {
         window = (Window)LoadXaml("panel.xaml");
-        window.Title = T("Limit Pause", "Пауза Claude");
+        window.Title = T("Claude Manager", "Менеджер Claude");
         ApplyTheme(theme);
         ApplyTexts();
         AddLimit("five_hour", T("5 hours", "5 часов"), new Thickness(0, 0, 0, 20));

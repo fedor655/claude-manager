@@ -21,7 +21,7 @@ jobs:
       - name: Install on a clean PC
         run: |
           ./install.ps1 -ClaudeHome "$env:RUNNER_TEMP\claude" -ShortcutFolder $env:RUNNER_TEMP
-          if (-not (Test-Path "$env:RUNNER_TEMP\Limit Pause.lnk")) { throw 'no shortcut' }
+          if (-not (Test-Path "$env:RUNNER_TEMP\Claude Manager.lnk")) { throw 'no shortcut' }
       - name: Draw the window with made-up data
         run: |
           node test/demo.mjs "$env:RUNNER_TEMP\demo.json"

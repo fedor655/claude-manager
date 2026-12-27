@@ -24,7 +24,7 @@ export function remove(settings, guard) {
 
 export function add(settings, guard, node) {
   const clean = remove(settings, guard), hooks = { ...clean.hooks }
-  for (const event of EVENTS) hooks[event] = [...(hooks[event] ?? []), { hooks: [{ type: 'command', command: node, args: [guard], timeout: WEEK, statusMessage: 'Limit Pause' }] }]
+  for (const event of EVENTS) hooks[event] = [...(hooks[event] ?? []), { hooks: [{ type: 'command', command: node, args: [guard], timeout: WEEK, statusMessage: 'Claude Manager' }] }]
   return { ...clean, hooks }
 }
 

@@ -21,7 +21,7 @@ test('a paused chat shows the reason and a button', async ($, on) => {
   on('state.get', ($, e) => ({ value: { value: e.key === 'hold' ? { text: TEXT, until: 1, lang: 'en' } : null, version: 1 } }))
   for (const surface of ['desktop', 'terminal', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text', text: /Limit Pause/ }))?.text).toBe(`Limit Pause: ${TEXT}`)
+    expect((await ui.find({ type: 'Text', text: /Claude Manager/ }))?.text).toBe(`Claude Manager: ${TEXT}`)
     expect(await ui.find({ key: 'continue' })).toBeDefined()
     await ui.press({ key: 'continue' })
     await ui.unmount()
