@@ -21,7 +21,7 @@ export const applies = (w, model) => w !== 'seven_day_fable' || isFable(model)
 
 // Broken or partial settings become usable ones. A value we do not understand never turns the pause on.
 export function cleanConfig(raw) {
-  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en' }
+  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en', kwhPrice: num(raw?.kwhPrice) && raw.kwhPrice > 0 ? raw.kwhPrice : null }
   for (const w of WINDOWS) {
     const given = raw?.[w]
     const limit = num(given?.limit) ? Math.round(given.limit) : DEFAULTS[w].limit
@@ -113,6 +113,31 @@ export function mergeSummary(old, summary) {
   return mergeReading(old, fresh)
 }
 
+// --- Chats that have cooled down ---
+
+// Claude keeps a chat in the prompt cache for an hour after its last request, or for five minutes on some plans.
+// After that the next message processes the whole chat again, which costs many times more than reading it from the cache.
+// Coming back to a smaller chat than this is cheap, so nobody needs a warning.
+export const BIG_CHAT = 100_000
+
+// The rate of a model by its id or by the name people see: "claude-opus-5-6", "claude-opus-5-6[1m]" or "Opus 5.6".
+const plain = s => String(s ?? '').toLowerCase().replace(/\[.*?\]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+function rateOf(rates, model) {
+  const all = rates?.models ?? {}, name = plain(model)
+  if (!name) return undefined
+  return all[name] ?? all[Object.keys(all).filter(id => `${plain(id)}-`.includes(`-${name}-`)).sort().at(-1)]
+}
+
+// What the mod knows about its own chat -> what the band shows, or null.
+// cache: { expiresAt, recacheTokens }; hasSummary: Claude Code has already prepared a short summary for the next message.
+// rates: { models: { model: percent of the 5-hour limit per million tokens }, any }, the window works them out.
+export function coldChat(cache, hasSummary, now, rates, model) {
+  const tokens = cache?.recacheTokens
+  if (!num(tokens) || tokens < BIG_CHAT || hasSummary || (cache.expiresAt ?? 0) > now) return null
+  const rate = rateOf(rates, model) ?? rates?.any
+  return { tokens, percent: num(rate) ? tokens / 1e6 * rate : null }
+}
+
 // --- Texts the mod shows in a chat ---
 
 const two = n => String(n).padStart(2, '0')
@@ -126,6 +151,7 @@ const TEXT = {
     tomorrow: at => `tomorrow ${at}`,
     date: (d, at) => `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]}, ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]} ${d.getDate()} ${at}`,
     number: n => String(n),
+    cold: (tokens, percent) => `This chat has cooled down. The next message will process ${tokens}K tokens again${percent ? `, about ${percent}% of the 5-hour limit` : ''}`,
   },
   ru: {
     names: { five_hour: 'за 5 часов', seven_day: 'за неделю', seven_day_fable: 'Fable за неделю' },
@@ -136,6 +162,7 @@ const TEXT = {
     tomorrow: at => `завтра ${at}`,
     date: (d, at) => `${two(d.getDate())}.${two(d.getMonth() + 1)} (${['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][d.getDay()]}) ${at}`,
     number: n => String(n).replace('.', ','),
+    cold: (tokens, percent) => `Чат остыл. Следующее сообщение заново обработает ${tokens} тыс. токенов${percent ? `, это около ${percent}% лимита за 5 часов` : ''}`,
   },
 }
 
@@ -152,4 +179,9 @@ export function explain(decision, now, lang = 'en') {
   const parts = decision.reasons.map(r => t.reason(t.names[r.window], t.number(+r.used.toFixed(1)), r.limit))
   const isOnlyFable = decision.reasons.every(r => r.window === 'seven_day_fable')
   return `${parts.join('; ')}. ${t.resume(clock(decision.until, now, lang))}${isOnlyFable ? `. ${t.others}` : ''}`
+}
+
+export function explainCold(cold, lang = 'en') {
+  const t = TEXT[lang] ?? TEXT.en, p = cold.percent
+  return t.cold(Math.round(cold.tokens / 1000), p === null ? '' : t.number(+p.toFixed(p < 10 ? 1 : 0)))
 }

@@ -27,7 +27,7 @@ $build = Join-Path ([IO.Path]::GetTempPath()) ("limit-pause-" + [guid]::NewGuid(
 if ($LASTEXITCODE -ne 0) { throw 'The window did not compile.' }
 try { Copy-Item $build $exe -Force } catch { throw "Close the Limit Pause window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
 
-foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
+foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $app 'node.txt'), $node, $utf8)
 $config = Join-Path $app 'config.json'

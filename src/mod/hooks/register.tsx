@@ -2,20 +2,22 @@
 //  1) after a reply from the model it saves the limit percentages to a shared file;
 //  2) now and then it asks the Claude app for its summary, the only place that reports the weekly Fable limit;
 //  3) before the next request to the model it waits if usage has reached the chosen threshold;
-//  4) every minute it reports that this chat is covered, and sees to it that the percentages do not get old.
+//  4) every minute it reports that this chat is covered, and sees to it that the percentages do not get old;
+//  5) when a big chat drops out of the prompt cache, it says above the prompt what the next message will cost.
 // Chats that were open before the installation do not have the mod, guard.mjs covers them.
 // The rules are in policy.mjs, settings and readings are in ~/.claude/limit-pause.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
-import { cleanConfig, cleanReading, decide, explain, isFable, mergeReading, mergeSummary, parseSummary, WINDOWS } from './policy.mjs'
+import { cleanConfig, cleanReading, coldChat, decide, explain, explainCold, isFable, mergeReading, mergeSummary, parseSummary, WINDOWS } from './policy.mjs'
 import type { Reading } from './policy.mjs'
 
 const hold = atom({ plugin: 'limit-pause', key: 'hold' } as const, null)
+const cold = atom({ plugin: 'limit-pause', key: 'cold' } as const, null)
 
-const TEXT: Record<string, { toast: string; band: string; button: string }> = {
-  en: { toast: 'Chat paused: ', band: 'Limit Pause: ', button: 'Continue this chat' },
-  ru: { toast: 'Чат на паузе: ', band: 'Пауза Claude: ', button: 'Продолжить этот чат' },
+const TEXT: Record<string, { toast: string; band: string; button: string; hide: string }> = {
+  en: { toast: 'Chat paused: ', band: 'Limit Pause: ', button: 'Continue this chat', hide: 'Hide' },
+  ru: { toast: 'Чат на паузе: ', band: 'Пауза Claude: ', button: 'Продолжить этот чат', hide: 'Скрыть' },
 }
 
 const CHECK_SECONDS = 10 // how often a waiting chat looks at the settings and limits again
@@ -41,6 +43,10 @@ let files = 0
 let canRename = true // old Claude Code versions cannot rename or remove files
 let lastMark = ''
 let askFrom = 0 // the app is not asked before this time
+let model = '' // of the last request in the main chat
+let hasSummary = false // Claude Code has prepared a summary that the next message will use instead of the whole chat
+let isHidden = false // "Hide" was pressed: nothing about the cache until the next request
+let shownCold = ''
 let wake: () => void = () => undefined
 let woken = new Promise<void>(done => (wake = done))
 
@@ -211,9 +217,24 @@ async function waitForLimits($: EngineInterface, model: string, signal: AbortSig
   }
 }
 
+// Shows or removes the note that the chat has cooled down.
+async function showCold($: EngineInterface, text: string, lang: string): Promise<void> {
+  if (text === shownCold) return
+  shownCold = text
+  await update($, cold, () => (text === '' ? null : { text, lang }))
+}
+
+// Reports that this chat is covered and how long it stays in the prompt cache: the window lists the chats that have
+// cooled down. Versions of Claude Code that say nothing about the cache leave that to the transcripts.
 async function report($: EngineInterface): Promise<number> {
   const now = await $.clock.now()
-  await writeJson($, `chats/${await $.session.id()}.json`, { time: now })
+  const { promptCache } = await $.session.usage()
+  // Until the first request only the chat's settings tell the model.
+  const name = model || (await $.session.model().catch(() => ''))
+  await writeJson($, `chats/${await $.session.id()}.json`, { time: now, expiresAt: promptCache?.expiresAt, hasSummary, model: name })
+  const found = isHidden ? null : coldChat(promptCache, hasSummary, now, await readJson($, 'rates.json'), name)
+  const { lang } = cleanConfig(await readJson($, 'config.json'))
+  await showCold($, found === null ? '' : explainCold(found, lang), lang)
   return now
 }
 
@@ -227,6 +248,7 @@ async function beat($: EngineInterface): Promise<void> {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await update($, hold, () => null)
+    await update($, cold, () => null)
     await report($)
     $.clock.every(BEAT, () => beat($))
     $.clock.after(5000, () => beat($)) // the app's server needs a moment to connect
@@ -235,12 +257,27 @@ export const register: Register = on => {
 
   // Every request to the model, from the main chat and from subagents.
   on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) {
+      model = e.model
+      hasSummary = isHidden = false
+      await showCold($, '', '')
+    }
     await sync($, false)
     await waitForLimits($, e.model, next.signal)
     const response = yield* next(e)
     await sync($, response.stopReason !== null)
     $.clock.after(0, () => askApp($, isFable(e.model) ? ASK_AFTER_FABLE : ASK_USUALLY)) // without delaying the reply
     return response
+  })
+
+  // Claude Code prepares a summary of a long chat in the background, also while nobody writes to it.
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    if (e.agentId === undefined) {
+      hasSummary = e.trigger === 'precompute' && result.skip === undefined
+      if (hasSummary) await showCold($, '', '')
+    }
+    return result
   })
 
   // The turn is over or was stopped: remove the band and the mark if they are still there.
@@ -251,7 +288,25 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, hold)
-    if (now === null || e.props.hasSurvey) return next(e)
+    const cooled = await read($, cold)
+    if (e.props.hasSurvey) return next(e)
+    if (now === null) {
+      if (cooled === null || e.props.isWorking) return next(e)
+      const { Box, Button, Text } = $.ui.resolve(e)
+      return (
+        <Box gap="sm">
+          <Text dimColor>{cooled.text}</Text>
+          <Button
+            key="hide"
+            label={(TEXT[cooled.lang] ?? TEXT.en)?.hide ?? ''}
+            onPress={async () => {
+              isHidden = true
+              await showCold($, '', '')
+            }}
+          />
+        </Box>
+      )
+    }
     const { Box, Button, Text } = $.ui.resolve(e)
     const t = TEXT[now.lang] ?? TEXT.en
     return (

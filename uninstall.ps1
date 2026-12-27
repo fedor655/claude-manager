@@ -21,7 +21,7 @@ if ($All) {
     if (Test-Path "$app\collect.mjs") { Remove-Item -LiteralPath $app -Recurse -Force -Confirm:$false }
     'Limit Pause is removed together with its settings and history.'
 } else {
-    foreach ($f in 'LimitPause.exe', 'policy.mjs', 'usage.mjs', 'share.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs', 'guard.on', 'node.txt', 'wanted', 'shown.json', 'chats', 'waiting') {
+    foreach ($f in 'LimitPause.exe', 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs', 'rates.json', 'guard.on', 'node.txt', 'wanted', 'shown.json', 'chats', 'waiting') {
         if (Test-Path "$app\$f") { Remove-Item -LiteralPath "$app\$f" -Recurse -Force -Confirm:$false }
     }
     "Limit Pause is removed. Settings and history are still in $app"

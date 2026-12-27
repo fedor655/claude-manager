@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cleanConfig, cleanReading, LENGTH_MS, WINDOWS, windowState } from './policy.mjs'
-import { by, KEEP_DAYS, sum, update, writeAtomic } from './usage.mjs'
+import { by, energy, KEEP_DAYS, sum, update, writeAtomic } from './usage.mjs'
+import { newChat, priceOf, rates, readChats } from './chats.mjs'
 import { epochs, localShare, pace, percents, weekHistory } from './share.mjs'
 
 const DAY = 86400e3, WEEK = LENGTH_MS.seven_day
@@ -68,12 +69,13 @@ export function readWaiting(data, titles, now) {
   return out
 }
 
-// Chats that have the mod report every minute. They supply the percentages for everyone.
-export function countConnected(data, now) {
+// Chats that have the mod report every minute. They supply the percentages for everyone and know their own cache.
+export function readReports(data, now) {
   const dir = path.join(data, 'chats')
   let names = []
   try { names = fs.readdirSync(dir).filter(n => n.endsWith('.json')) } catch {}
-  return names.filter(n => now - (readJson(path.join(dir, n))?.time ?? 0) < 180e3).length
+  const all = names.map(n => [n.slice(0, -5), readJson(path.join(dir, n))])
+  return Object.fromEntries(all.filter(([, r]) => now - (r?.time ?? 0) < 180e3))
 }
 
 // What this PC spent in a period: numbers and the most expensive chats. Events are sorted by time.
@@ -90,7 +92,13 @@ function summary(events, titles, from, to = Infinity) {
   return { ...sum(part, from, to), chats: [...chats.values()].filter(c => c.requests).sort((a, b) => b.cost - a.cost).slice(0, 6) }
 }
 
-export function build({ data, config, reading, samples: saved, events, titles, archive = {}, now }) {
+// Weeks saved by earlier versions have tokens, but no electricity.
+function withEnergy(week) {
+  const add = x => (x?.stats && x.stats.kwh === undefined ? { ...x, stats: { ...x.stats, kwh: energy(x.stats) } } : x)
+  return { ...add(week), days: (week.days ?? []).map(add) }
+}
+
+export function build({ data, config, reading, samples: saved, events, titles, transcripts = null, archive = {}, now }) {
   const samples = complete(saved, reading)
   const midnight = new Date(now); midnight.setHours(0, 0, 0, 0)
   const periods = { today: { from: +midnight }, month: { from: now - 30 * DAY } }
@@ -115,7 +123,7 @@ export function build({ data, config, reading, samples: saved, events, titles, a
   for (const p of Object.values(periods)) Object.assign(p, summary(events, titles, p.from))
 
   // Weeks that are still fully counted are worked out again. Older ones come from the archive.
-  const weeks = { ...archive }
+  const weeks = Object.fromEntries(Object.entries(archive).map(([from, w]) => [from, withEnergy(w)]))
   const list = parts && percents(events, parts, 'seven_day')
   for (let from = anchor - WEEK; list && from >= now - KEEP_DAYS * DAY; from -= WEEK) {
     const to = from + WEEK, isNow = to > now
@@ -124,7 +132,16 @@ export function build({ data, config, reading, samples: saved, events, titles, a
     for (const d of week.days) if (!d.isFuture) d.stats = summary(events, titles, d.from, d.to)
     weeks[from] = { ...week, isNow, stats: summary(events, titles, from, to) }
   }
-  return { now, config, connected: countConnected(data, now), limits, periods, weeks: Object.values(weeks).sort((a, b) => a.from - b.from), waiting: readWaiting(data, titles, now) }
+
+  // null: the transcripts have not been looked at yet.
+  const reports = readReports(data, now)
+  const chats = transcripts && readChats({ transcripts, reports, titles, now }).map(c => ({ ...c, ...priceOf(c, parts, now) }))
+  return {
+    now, config, connected: Object.keys(reports).length, limits, periods,
+    weeks: Object.values(weeks).sort((a, b) => a.from - b.from), waiting: readWaiting(data, titles, now),
+    chats: chats && { list: chats, start: newChat(events, parts) },
+    rates: chats && rates(chats.map(c => c.model), parts, now),
+  }
 }
 
 export function appFolders() {
@@ -161,12 +178,13 @@ export function main(args) {
   const print = cachedOnly => {
     const now = Date.now()
     try { fs.writeFileSync(path.join(data, 'wanted'), '') } catch {} // asks chats with the mod for fresh percentages
-    const { events, titles } = update({ roots, dir: path.join(data, 'stats'), now, cachedOnly })
+    const { events, titles, transcripts } = update({ roots, dir: path.join(data, 'stats'), now, cachedOnly })
     const config = cleanConfig(readJson(path.join(data, 'config.json')))
     const reading = cleanReading(readJson(path.join(data, 'limits.json')))
     const archive = readJson(file) ?? {}
-    const view = build({ data, config, reading, samples: readSamples(data, apps), events, titles, archive, now })
+    const { rates: prices, ...view } = build({ data, config, reading, samples: readSamples(data, apps), events, titles, transcripts, archive, now })
     if (!cachedOnly) saveArchive(file, archive, view.weeks)
+    if (prices) try { writeAtomic(path.join(data, 'rates.json'), JSON.stringify(prices)) } catch {} // for the mod
     process.stdout.write(JSON.stringify({ ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), isFresh: !cachedOnly }) + '\n')
   }
   if (!args.includes('--fresh')) { sweep(data, Date.now()); print(true) }

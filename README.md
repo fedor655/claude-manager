@@ -2,7 +2,7 @@
 
 Pauses your Claude Code chats before you run out of usage, and shows how much this PC spends compared to your other devices. For Windows.
 
-![The Limit Pause window: three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
+![The Limit Pause window: chats that are warm and chats that have cooled down, three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
 
 *The numbers and chats in the screenshot are made up.*
 
@@ -12,6 +12,8 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 - **Tells you why a chat is silent.** A paused chat shows the reason, the time it will resume, and a button to continue anyway.
 - **Shows speed and acceleration.** See how fast each limit is being spent, hour by hour for the 5-hour limit and day by day for the weekly ones, whether you are speeding up or slowing down, and when you will reach your threshold.
 - **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Limit Pause estimates which part of it came from this PC.
+- **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
+- **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
 - **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
@@ -53,6 +55,8 @@ The split between devices is an estimate. The transcripts on this PC show what e
 
 While no chat is open, there are no readings. What other devices spent in that time is spread evenly over it and drawn paler.
 
+Electricity is the roughest number here. Anthropic publishes nothing about it, so the tokens are multiplied by [Simon P. Couch's estimate](https://www.simonpcouch.com/blog/2026-01-20-cc-impact/) of watt-hours per token. The real figure can be two to three times lower or two times higher.
+
 ## Privacy
 
 Everything stays on your PC, and Limit Pause makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
@@ -62,6 +66,7 @@ Everything stays on your PC, and Limit Pause makes no network requests. It reads
 - It relies on the transcript format and the mod interface of Claude Code, and both can change in an update. Tested with versions 2.1.288 and 2.1.355.
 - The Fable percentage is only updated by chats in the Claude desktop app, not in a terminal.
 - After a long pause the prompt cache has expired, so the first request costs more than usual.
+- Claude Code can summarize a big chat by itself while you are away. Such a chat is cheap to come back to, so it is not listed as cold while it stays open. Once it is closed, only the transcript is left, and that does not mention the summary.
 - A weekly pause can last for days. If you close the chat or restart the PC, the paused turn is lost.
 - If you use several accounts on one PC, their spending is counted together.
 - Model prices (`src/usage.mjs`) and usage promotions (`src/share.mjs`) are written into the code and need an update when they change.
@@ -82,6 +87,7 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 | `src/guard.mjs`, `src/settings.mjs` | the hook for chats that were already open, and adding it to settings |
 | `src/usage.mjs` | counting requests and tokens from transcripts |
 | `src/share.mjs` | the split between this PC and other devices, speed and acceleration, history of weeks |
+| `src/chats.mjs` | which chats have cooled down and what coming back costs |
 | `src/view.mjs` | everything the window shows, as JSON |
 | `src/Panel.cs`, `src/*.xaml` | the window |
 

@@ -1,7 +1,7 @@
 // The Limit Pause window: shows limits and spending, saves the pause settings.
 // It does not stop anything itself. Chats are held by the mod inside Claude Code, so the window can be closed.
 // The data comes from collect.mjs. To check the looks: --view data.json --shot picture.png [light|dark] [en|ru]
-// plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number.
+// plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -28,7 +28,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Limit Pause")]
 [assembly: AssemblyProduct("Limit Pause")]
-[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 class LimitRow
@@ -74,7 +74,7 @@ class Panel
     readonly Dictionary<string, RadioButton> tabs = new Dictionary<string, RadioButton>();
     readonly DispatcherTimer saveSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
     Dictionary<string, object> view;
-    bool isLoading = true, isBusy, hasConfig, isPaceOld, isHistoryOld;
+    bool isLoading = true, isBusy, hasConfig, isPaceOld, isHistoryOld, isEveryChat;
     DateTime paceAt, historyAt; // when the charts were drawn
     int shift;                  // how many weeks back the history shows
     string picked, pickedName;  // the chosen column: "day:start", "week:start" or "pace:limit"
@@ -110,6 +110,8 @@ class Panel
         Find<Canvas>("Pace").SizeChanged += delegate { ShowPace(); };
         Find<Canvas>("Pace").MouseLeave += delegate { if (isPaceOld) ShowPace(); };
         Find<Grid>("Bars").MouseLeave += delegate { if (isHistoryOld) ShowHistory(); };
+        Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
+        Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
         window.MaxHeight = SystemParameters.WorkArea.Height;
@@ -123,6 +125,7 @@ class Panel
             "S_Switch", T("Pause is on", "Пауза включена"),
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
             "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
+            "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
             "S_Speed", T("Speed", "Скорость расхода"),
             "S_ByDay", T("By day", "По дням"), "S_ByWeek", T("By week", "По неделям"),
             "S_Earlier", T("One week earlier", "Неделей раньше"), "S_Later", T("One week later", "Неделей позже"),
@@ -130,6 +133,9 @@ class Panel
             "S_Messages", T("messages", "сообщений"), "S_MessagesNote", T("Messages that you sent.", "Сообщения, которые отправил ты."),
             "S_Requests", T("requests", "запросов"), "S_RequestsNote", T("Requests to Claude. Each step of its work is a separate request.", "Запросы к Claude. Каждый шаг его работы — отдельный запрос."),
             "S_Tokens", T("tokens", "токенов"),
+            "S_KwhPrice", T("price", "цена"), "S_KwhPriceName", T("Price of a kilowatt-hour", "Цена киловатт-часа"), "S_PerKwh", T("$ per kWh", "₽ за кВт·ч"),
+            "S_PowerNote", T("Electricity that data centers spent on your requests. It is not on your bill.\nA rough estimate from the tokens: Anthropic publishes no figures, the real one can be two to three times lower or two times higher.\nEnter your price of a kilowatt-hour to see what it would cost at home.",
+                "Электричество, которое дата-центры потратили на твои запросы. В твой счёт за свет оно не входит.\nГрубая оценка по токенам: Anthropic таких данных не публикует, на деле может быть в 2–3 раза меньше или вдвое больше.\nВпиши свою цену киловатт-часа, чтобы увидеть, сколько это стоило бы дома."),
             "S_Prices", T("at API prices", "по ценам API"), "S_PricesNote", T("What this would cost at API prices. Your subscription is not charged for it.", "Столько это стоило бы по ценам API. С подписки эти деньги не списываются.")
         };
         for (int i = 0; i < texts.Length; i += 2) window.Resources[texts[i]] = texts[i + 1];
@@ -314,6 +320,8 @@ class Panel
                 r.Limit.Value = NumOr(Get(c, "limit"), 80);
                 ShowThreshold(r);
             }
+            double? price = Num(Get(config, "kwhPrice"));
+            Find<TextBox>("KwhPrice").Text = price.HasValue ? price.Value.ToString("0.###", Culture) : "";
             isLoading = false;
             hasConfig = true;
         }
@@ -354,6 +362,7 @@ class Panel
         if (!Find<Canvas>("Pace").IsMouseOver || DateTime.Now - paceAt > patience) ShowPace();
         if (!Find<Grid>("Bars").IsMouseOver || DateTime.Now - historyAt > patience) ShowHistory();
         ShowWaiting();
+        ShowBigChats();
         ShowPeriod();
         Find<TextBlock>("Foot").Text = newest > 0
             ? NumOr(Get(view, "connected"), 0) == 0 ? T("Percentages are as of " + Moment(newest) + ".", "Проценты получены " + When(newest) + ".")
@@ -586,6 +595,99 @@ class Panel
         }
     }
 
+    // --- Chats that have cooled down ---
+
+    static string Fine(double percent) { return percent < 0.05 ? "< " + 0.1.ToString("0.0", Culture) + "%" : "≈ " + percent.ToString(percent < 9.95 ? "0.0" : "0", Culture) + "%"; }
+
+    static string Ago(double ms)
+    {
+        double minutes = Math.Max(1, (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMinutes - ms / 60e3);
+        if (minutes < 60) return (int)minutes + T(" min ago", " мин назад");
+        if (minutes < 48 * 60) return (int)(minutes / 60) + T(" h ago", " ч назад");
+        int days = (int)(minutes / 1440);
+        return days + T(" days ago", Form(days, " день назад", " дня назад", " дней назад"));
+    }
+
+    static string Price(Dictionary<string, object> c)
+    {
+        double? percent = Num(Get(c, "percent"));
+        return percent.HasValue ? Fine(percent.Value) : Money(NumOr(Get(c, "cost"), 0));
+    }
+
+    // The list only arrives with fresh data. Until then the card keeps what it had.
+    // On the left are the chats that are still warm, the next to cool down first. On the right are the cold ones, the latest first.
+    void ShowBigChats()
+    {
+        const int Few = 4, Many = 25;
+        var chats = Obj(Get(view, "chats"));
+        if (chats.Count == 0) return;
+        var warm = new List<Dictionary<string, object>>();
+        var cold = new List<Dictionary<string, object>>();
+        foreach (object o in List(Get(chats, "list"))) (Is(Obj(o), "isCold") ? cold : warm).Add(Obj(o));
+        warm.Sort((a, b) => NumOr(Get(a, "coldAt"), 0).CompareTo(NumOr(Get(b, "coldAt"), 0)));
+        Find<Border>("BigChatsCard").Visibility = warm.Count + cold.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (warm.Count + cold.Count == 0) return;
+        var start = Obj(Get(chats, "start"));
+        Find<TextBlock>("BigChatsNote").Text = T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
+            + (start.Count == 0 ? "" : T(" A new chat takes " + Price(start) + " plus explaining everything again.", " Новый чат: " + Price(start) + " плюс объяснения с нуля."));
+        var more = Find<Button>("MoreChats");
+        more.Visibility = Math.Max(warm.Count, cold.Count) > Few ? Visibility.Visible : Visibility.Collapsed;
+        more.Content = isEveryChat ? T("Show fewer", "Свернуть") : T("Show all", "Показать все");
+
+        var week = Obj(Get(Obj(Get(view, "periods")), "seven_day"));
+        double usual = NumOr(Get(week, "requests"), 0) > 0 ? NumOr(Get(week, "cost"), 0) / NumOr(Get(week, "requests"), 1) : 0;
+        var box = Find<Grid>("BigChats");
+        box.Children.Clear();
+        box.ColumnDefinitions.Clear();
+        foreach (var part in new[] { warm, cold })
+        {
+            bool isLeft = part == warm;
+            var column = new StackPanel { Margin = new Thickness(isLeft ? 0 : 18, 0, isLeft ? 18 : 0, 0) };
+            var name = new TextBlock { Margin = new Thickness(0, 0, 0, 3), FontWeight = FontWeights.SemiBold };
+            var mark = new Run("■  ");
+            mark.SetResourceReference(TextElement.ForegroundProperty, isLeft ? "Alert" : "Other");
+            name.Inlines.Add(mark);
+            name.Inlines.Add(new Run((isLeft ? T("Still warm: ", "Ещё тёплые: ") : T("Cooled down: ", "Остыли: ")) + part.Count));
+            column.Children.Add(name);
+            int shown = Math.Min(part.Count, isEveryChat ? Many : Few);
+            for (int i = 0; i < shown; i++) column.Children.Add(BigChatRow(part[i], usual));
+            if (isEveryChat && part.Count > shown) column.Children.Add(Note(T("and " + (part.Count - shown) + " older ones", "и ещё " + (part.Count - shown) + Form(part.Count - shown, " более старый", " более старых", " более старых"))));
+            Grid.SetColumn(column, box.ColumnDefinitions.Count);
+            box.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            box.Children.Add(column);
+        }
+    }
+
+    // usual: what one request costs on average.
+    static FrameworkElement BigChatRow(Dictionary<string, object> c, double usual)
+    {
+        bool isCold = Is(c, "isCold");
+        double coldAt = NumOr(Get(c, "coldAt"), 0);
+        string tokens = Count(NumOr(Get(c, "tokens"), 0));
+        var row = new Grid { Margin = new Thickness(0, 3, 0, 3), Background = Brushes.Transparent };
+        foreach (double width in new[] { 0.0, 76, 140, 62 }) row.ColumnDefinitions.Add(new ColumnDefinition { Width = width == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(width) });
+        var title = new TextBlock { Text = Title(Get(c, "title")), TextTrimming = TextTrimming.CharacterEllipsis };
+        var size = Note(tokens);
+        var state = Note(isCold ? T("cooled ", "остыл ") + Ago(coldAt) : T("warm until ", "тёплый до ") + Time(Local(coldAt)));
+        var price = new TextBlock { Text = Price(c) };
+        var cells = new[] { title, size, state, price };
+        for (int i = 0; i < cells.Length; i++)
+        {
+            if (i > 0) { cells[i].TextAlignment = TextAlignment.Right; cells[i].TextWrapping = TextWrapping.NoWrap; }
+            Grid.SetColumn(cells[i], i);
+            row.Children.Add(cells[i]);
+        }
+        int steps = usual > 0 ? (int)Math.Round(NumOr(Get(c, "cost"), 0) / usual) : 0;
+        string kwh = NumOr(Get(c, "kwh"), 0).ToString("0.00", Culture) + T(" kWh", " кВт·ч");
+        row.ToolTip = title.Text + "\n" + (isCold
+            ? T("The next message will process " + tokens + " tokens again: " + Price(c) + " of the 5-hour limit, about " + kwh + ".", "Следующее сообщение заново обработает " + tokens + " токенов: " + Price(c) + " лимита за 5 часов, около " + kwh + ".")
+            : T("The next message will read " + tokens + " tokens from the cache: " + Price(c) + " of the 5-hour limit, about " + kwh + ".", "Следующее сообщение прочитает " + tokens + " токенов из памяти: " + Price(c) + " лимита за 5 часов, около " + kwh + "."))
+            + (isCold && steps >= 2 ? T(" That is as much as " + steps + " usual requests: a new chat is cheaper only if it catches up faster.", " Это как " + steps + Form(steps, " обычный запрос", " обычных запроса", " обычных запросов") + ": новый чат выгоднее, только если войдёт в курс быстрее.") : "")
+            + "\n" + T("Last used ", "Последний ответ ") + Ago(NumOr(Get(c, "usedAt"), 0)) + ".";
+        ToolTipService.SetShowDuration(row, 60000);
+        return row;
+    }
+
     // --- History ---
 
     void ShowHistory()
@@ -748,6 +850,12 @@ class Panel
         Find<TextBlock>("Tokens").Text = ready ? Count(all) : "…";
         Find<StackPanel>("TokensBox").ToolTip = T("Tokens: everything Claude read and wrote. Replies: ", "Токены: всё, что Claude прочитал и написал. В ответах: ") + Count(output) + ".";
         Find<TextBlock>("Cost").Text = ready ? Money(NumOr(Get(p, "cost"), 0)) : "…";
+        double kwh = NumOr(Get(p, "kwh"), 0);
+        double? rate = KwhPrice();
+        var power = Find<TextBlock>("Power");
+        power.Inlines.Clear();
+        power.Inlines.Add(new Run(ready ? "≈ " + Amount(kwh) + T(" kWh", " кВт·ч") : "…") { FontWeight = FontWeights.SemiBold });
+        if (ready && rate.HasValue) power.Inlines.Add(new Run("  ≈ " + T("$" + Amount(kwh * rate.Value), Amount(kwh * rate.Value) + " ₽")));
         var box = Find<StackPanel>("Chats");
         box.Children.Clear();
         var chats = List(Get(p, "chats"));
@@ -756,6 +864,16 @@ class Panel
         double max = 0;
         foreach (object c in chats) max = Math.Max(max, NumOr(Get(Obj(c), "cost"), 0));
         foreach (object c in chats) if (box.Children.Count < 5) box.Children.Add(ChatRow(Obj(c), max));
+    }
+
+    static string Amount(double n) { return n.ToString(n < 10 ? "0.0" : "#,0", Culture); }
+
+    // What was typed into the field, with a comma or a point. Nothing usable -> null.
+    double? KwhPrice()
+    {
+        double n;
+        string text = Find<TextBox>("KwhPrice").Text.Trim().Replace(',', '.');
+        return double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) && n > 0 ? n : (double?)null;
     }
 
     static TextBlock Note(string text)
@@ -800,6 +918,7 @@ class Panel
         var config = new Dictionary<string, object>();
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
+        if (KwhPrice().HasValue) config["kwhPrice"] = KwhPrice().Value;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
         try
         {
@@ -927,6 +1046,7 @@ class Panel
         panel.window.Loaded += delegate
         {
             if (options.ContainsKey("--tab")) panel.tabs[options["--tab"]].IsChecked = true;
+            panel.isEveryChat = options.ContainsKey("--chats");
             if (options.ContainsKey("--back")) panel.shift = int.Parse(options["--back"]);
             panel.Apply(data);
             if (options.ContainsKey("--history")) panel.Find<RadioButton>("TabWeeks").IsChecked = true;

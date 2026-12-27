@@ -49,7 +49,16 @@ const reading = {
   seven_day: { used: Math.round(used.seven), resetsAt: +reset, ...at },
   seven_day_fable: { used: Math.round(used.fable), resetsAt: +reset, ...at },
 }
-const config = cleanConfig({ on: true, five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 }, seven_day_fable: { on: true, limit: 90 } })
+const config = cleanConfig({ on: true, kwhPrice: 0.17, five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 }, seven_day_fable: { on: true, limit: 90 } })
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-pause-demo-'))
-fs.writeFileSync(process.argv[2], JSON.stringify({ ...build({ data, config, reading, samples, events: events.sort((a, b) => a.t - b.t), titles, now }), connected: 3, isFresh: true }))
+
+// The ends of a few transcripts, for the list of chats that have cooled down: minutes since the last request, thousands of tokens.
+const transcripts = [[4, 310], [22, 540], [47, 180], [95, 720], [260, 415], [1500, 230], [3100, 860], [4400, 150]].map(([ago, size], i) => {
+  const sid = `00000000-0000-4000-8000-00000000000${i}`, file = path.join(data, sid + '.jsonl')
+  const usage = { input_tokens: 10, cache_read_input_tokens: size * 1000, cache_creation_input_tokens: 900, output_tokens: 700, cache_creation: { ephemeral_1h_input_tokens: 900 } }
+  titles[sid] = CHATS[i]
+  fs.writeFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date(now - ago * 60e3).toISOString(), message: { model: 'claude-opus-5-6', usage } }))
+  return { file, size: fs.statSync(file).size, time: now }
+})
+fs.writeFileSync(process.argv[2], JSON.stringify({ ...build({ data, config, reading, samples, events: events.sort((a, b) => a.t - b.t), titles, transcripts, now }), connected: 3, isFresh: true }))
 fs.rmSync(data, { recursive: true, force: true })

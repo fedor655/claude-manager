@@ -38,6 +38,12 @@ export function cost(e) {
   return base * (e.fast ? 2 : 1)
 }
 
+// Electricity in watt-hours per million tokens, for the data center and not for this PC. A rough estimate, the real
+// figure can be two to three times lower or two times higher: Anthropic publishes nothing about it.
+// Source: https://www.simonpcouch.com/blog/2026-01-20-cc-impact/ (January 2026).
+const WATT_HOURS = { in: 390, write: 490, read: 39, out: 1950 }
+export const energy = s => (s.in * WATT_HOURS.in + s.write * WATT_HOURS.write + s.read * WATT_HOURS.read + s.out * WATT_HOURS.out) / 1e9
+
 const NEWLINE = 10
 const ASSISTANT = Buffer.from('"type":"assistant"')
 const USAGE = Buffer.from('"usage":{')
@@ -143,7 +149,8 @@ export function writeAtomic(file, text) {
   fs.renameSync(tmp, file)
 }
 
-// Brings the count up to date. Returns every event of the last KEEP_DAYS days, without repeats, and the chat titles.
+// Brings the count up to date. Returns every event of the last KEEP_DAYS days, without repeats, the chat titles and,
+// unless only the cache was asked for, the list of transcripts: [{ file, size, time }].
 export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
   fs.mkdirSync(dir, { recursive: true })
   const filesPath = path.join(dir, 'files.json'), eventsPath = path.join(dir, 'events.tsv'), titlesPath = path.join(dir, 'titles.json')
@@ -170,11 +177,12 @@ export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
   const cached = () => ({ events: [...events.values()].sort((a, b) => a.t - b.t), titles })
   if (cachedOnly) return cached()
 
-  const next = {}, fresh = []
+  const next = {}, fresh = [], transcripts = []
   const list = []
   for (const root of roots) for (const p of listTranscripts(root)) {
     let s
     try { s = fs.statSync(p) } catch { continue }
+    transcripts.push({ file: p, size: s.size, time: s.mtimeMs })
     const had = files[p]
     if (had && had.off === s.size) { next[p] = had; continue }
     if (!had && s.mtimeMs < since) { next[p] = { off: s.size, old: true }; continue }
@@ -203,11 +211,11 @@ export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
     writeAtomic(titlesPath, JSON.stringify(titles))
     writeAtomic(filesPath, JSON.stringify(next))
   }
-  return cached()
+  return { ...cached(), transcripts }
 }
 
 export function sum(events, from, to = Infinity) {
-  const r = { requests: 0, messages: 0, in: 0, out: 0, read: 0, write: 0, cost: 0 }
+  const r = { requests: 0, messages: 0, in: 0, out: 0, read: 0, write: 0, cost: 0, kwh: 0 }
   for (const e of events) {
     if (e.t < from || e.t >= to) continue
     if (e.kind === 'm') { r.messages++; continue }
@@ -215,6 +223,7 @@ export function sum(events, from, to = Infinity) {
     r.in += e.in; r.out += e.out; r.read += e.read; r.write += e.w5 + e.w1h
     r.cost += cost(e)
   }
+  r.kwh = energy(r)
   return r
 }
 

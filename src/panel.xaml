@@ -96,6 +96,17 @@
         <StackPanel x:Name="Waiting"/>
       </Border>
 
+      <Border x:Name="BigChatsCard" Style="{StaticResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <DockPanel Margin="0,-4,-10,0">
+            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4"/>
+            <TextBlock Text="{DynamicResource S_BigChats}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <TextBlock x:Name="BigChatsNote" Style="{StaticResource Small}" Margin="0,2,0,10"/>
+          <Grid x:Name="BigChats"/>
+        </StackPanel>
+      </Border>
+
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="1.12*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -153,7 +164,16 @@
               <StackPanel x:Name="TokensBox" Background="Transparent"><TextBlock x:Name="Tokens" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Tokens}"/></StackPanel>
               <StackPanel Background="Transparent" ToolTip="{DynamicResource S_PricesNote}"><TextBlock x:Name="Cost" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Prices}"/></StackPanel>
             </UniformGrid>
-            <StackPanel x:Name="Chats" Margin="0,12,0,0"/>
+            <DockPanel Margin="0,12,0,0" Background="Transparent" ToolTip="{DynamicResource S_PowerNote}">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_KwhPrice}" VerticalAlignment="Center"/>
+                <TextBox x:Name="KwhPrice" Width="48" Margin="8,0" Padding="4,2" MaxLength="7" TextAlignment="Center" BorderThickness="0"
+                         Background="{DynamicResource Track}" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}" AutomationProperties.Name="{DynamicResource S_KwhPriceName}"/>
+                <TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_PerKwh}" VerticalAlignment="Center"/>
+              </StackPanel>
+              <TextBlock x:Name="Power" VerticalAlignment="Center" Text="…"/>
+            </DockPanel>
+            <StackPanel x:Name="Chats" Margin="0,10,0,0"/>
           </StackPanel>
         </Border>
       </Grid>

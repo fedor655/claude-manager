@@ -10,3 +10,6 @@ export function mergeReading(old: Reading | null, fresh: Reading): Reading
 export function parseSummary(text: string, now: number): Reading | null
 export function mergeSummary(old: Reading | null, summary: Reading): Reading
 export function explain(decision: Decision, now: number, lang: string): string
+export type ColdChat = { tokens: number; percent: number | null }
+export function coldChat(cache: { expiresAt?: number; recacheTokens?: number } | undefined, hasSummary: boolean, now: number, rates: unknown, model: string): ColdChat | null
+export function explainCold(cold: ColdChat, lang: string): string

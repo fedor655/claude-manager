@@ -121,6 +121,7 @@ async function session({ name, api, config, limits, rawLimits, isLate = false, m
     reply: (n = 1, ms = 40000) => until(() => answers().length >= n, ms, 'a reply'),
     paused: (ms = 40000) => until(() => marks()[0], ms, 'the pause'),
     json: n => readJson(path.join(data, n)),
+    report: () => { try { return readJson(path.join(data, 'chats', fs.readdirSync(path.join(data, 'chats')).find(f => f.endsWith('.json')))) } catch { return null } },
     write: (n, v) => fs.writeFileSync(path.join(data, n), JSON.stringify(v)),
     set: c => { fs.writeFileSync(path.join(data, 'config.tmp'), JSON.stringify(c)); fs.renameSync(path.join(data, 'config.tmp'), path.join(data, 'config.json')) },
     close: async () => { child.kill(); mock.kill(); await sleep(400) },
@@ -202,6 +203,14 @@ const scenarios = {
     const recent = await s.until(() => s.json('recent.json'), 5000, 'the reading')
     ok(recent.length === 1 && recent[0].slice(1).join() === '43,61,10', 'wrong reading: ' + JSON.stringify(recent))
     ok(!s.requests().length, 'a request was sent')
+  }],
+  cache: ['a chat reports how long it stays in the prompt cache', { api: { ...API, cached: 300000 }, config: { ...ON, on: false } }, async s => {
+    const t = s.say('hello'); await s.reply()
+    const early = await s.until(s.report, 5000, 'the first report')
+    ok(early.model === 'claude-opus-5-6' || /opus.?5.6/i.test(early.model), 'the model is not known at the start: ' + early.model)
+    const { expiresAt, hasSummary } = await s.until(() => { const r = s.report(); return r?.expiresAt && r }, 70000, 'the report') // once a minute
+    ok(Math.abs(expiresAt - t - 3600e3) < 60e3 && hasSummary === false, 'wrong report: ' + JSON.stringify({ expiresAt, hasSummary, t }))
+    return `${early.model}, cools down ${Math.round((expiresAt - t) / 60e3)} minutes after the request`
   }],
   opus: ['Fable is used up, an Opus chat keeps working', { api: { ...API, fable: 99 }, config: ON, hasApp: true, limits: { time: now, seven_day_fable: { used: 99, resetsAt: now + 4 * 86400e3 } } }, async s => { s.say('hello'); await s.reply() }],
   early: ['the limit is reset early while a chat is paused', () => ({ api: { ...API, five: 1, seven: 0, fable: 0 }, config: ON, hasApp: true, limits: { time: Date.now(), asked: Date.now() - 105e3, seven_day: { used: 99, resetsAt: API.sevenReset * 1000 } } }), async s => {

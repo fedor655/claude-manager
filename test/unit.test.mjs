@@ -10,6 +10,7 @@ import * as U from '../src/usage.mjs'
 import * as S from '../src/share.mjs'
 import * as V from '../src/view.mjs'
 import * as G from '../src/settings.mjs'
+import * as C from '../src/chats.mjs'
 
 const H = 3600e3, DAY = 24 * H, T = Date.parse('2026-12-23T08:00:00Z')
 const ON = P.cleanConfig({ on: true, five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 } })
@@ -356,10 +357,10 @@ test('what other devices spent does not vanish when two files save the same mome
 })
 test('only chats that reported lately count as connected', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chats '))
-  assert.equal(V.countConnected(dir, T), 0)
+  assert.equal(Object.keys(V.readReports(dir, T)).length, 0)
   fs.mkdirSync(path.join(dir, 'chats'))
   for (const [n, ago] of [['a', 30e3], ['b', 100e3], ['c', 10 * 60e3]]) fs.writeFileSync(path.join(dir, 'chats', n + '.json'), JSON.stringify({ time: T - ago }))
-  assert.equal(V.countConnected(dir, T), 2)
+  assert.equal(Object.keys(V.readReports(dir, T)).length, 2)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -398,4 +399,89 @@ test('cleaning up only removes old leftovers', () => {
   V.sweep(dir, Date.now())
   assert.deepEqual(fs.readdirSync(dir).sort(), ['config.json', 'new.tmp'])
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// --- Chats that have cooled down, electricity ---
+
+const answer = (t, tokens, more = {}) => JSON.stringify({ type: 'assistant', timestamp: new Date(t).toISOString(), isSidechain: false, message: { id: 'm' + t, model: 'claude-opus-5-6', usage: { input_tokens: 1000, cache_read_input_tokens: tokens - 2000, cache_creation_input_tokens: 500, output_tokens: 500, cache_creation: { ephemeral_1h_input_tokens: 500, ephemeral_5m_input_tokens: 0 } } }, ...more })
+const compacted = (t, tokens) => JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: new Date(t).toISOString(), isSidechain: false, compactMetadata: { preTokens: 900000, postTokens: tokens } })
+const CHAT = '11111111-2222-4333-8444-555555555555'
+function chatFolder(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-pause-chats-'))
+  return Object.entries(files).map(([name, text]) => {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, text)
+    return { file, size: fs.statSync(file).size, time: T }
+  })
+}
+
+test('the last request of a chat: size, time and how long the cache lives', () => {
+  const last = C.lastRequest([answer(T - 2 * H, 300000), answer(T - H, 400000), answer(T, 90000, { isSidechain: true }), '{"type":"user"}', 'cut off'])
+  assert.deepEqual(last, { t: T - H, model: 'claude-opus-5-6', tokens: 400000, ttl: H })
+  const short = answer(T, 200000).replace('"ephemeral_1h_input_tokens":500', '"ephemeral_1h_input_tokens":0').replace('"ephemeral_5m_input_tokens":0', '"ephemeral_5m_input_tokens":500')
+  assert.equal(C.lastRequest([short]).ttl, 5 * 60e3)
+  assert.equal(C.lastRequest([answer(T - H, 900000), compacted(T, 30000)]).tokens, 30000, 'after compaction only the summary is left')
+  assert.equal(C.lastRequest([compacted(T - H, 30000), answer(T, 200000)]).tokens, 200000)
+  assert.equal(C.lastRequest(['', 'x', '{"type":"user"}']), null)
+})
+test('a chat cools down an hour after the last request', () => {
+  const at = t => C.readChats({ transcripts: chatFolder({ [CHAT + '.jsonl']: answer(t, 300000) + '\n' }), titles: { [CHAT]: 'Bus' }, now: T })[0]
+  assert.equal(at(T - H + 1000).isCold, false)
+  assert.equal(at(T - H).isCold, true)
+  assert.deepEqual([at(T - 2 * H).title, at(T - 2 * H).coldAt], ['Bus', T - H])
+})
+test('small chats, old chats and subagents are not listed', () => {
+  const list = files => C.readChats({ transcripts: chatFolder(files), titles: {}, now: T })
+  assert.equal(list({ [CHAT + '.jsonl']: answer(T, 99000) }).length, 0)
+  assert.equal(list({ [CHAT + '.jsonl']: answer(T - 8 * DAY, 500000) }).length, 0)
+  assert.equal(list({ 'agent-a1b2c3.jsonl': answer(T, 500000) }).length, 0)
+  assert.equal(list({ [CHAT + '.jsonl']: answer(T - DAY, 500000) + '\n' + '{"type":"x","pad":"' + 'y'.repeat(300000) + '"}\n' }).length, 1, 'the last request can be far from the end')
+})
+test('an open chat knows its cache better than the transcript', () => {
+  const transcripts = chatFolder({ [CHAT + '.jsonl']: answer(T - 2 * H, 300000) })
+  const read = report => C.readChats({ transcripts, reports: { [CHAT]: report }, titles: {}, now: T })
+  assert.equal(read({ time: T - 1000, expiresAt: T + H })[0].isCold, false)
+  assert.equal(read({ time: T - 10 * 60e3, expiresAt: T + H })[0].isCold, true, 'an old report says nothing')
+  assert.equal(read({ time: T - 1000, hasSummary: true }).length, 0, 'a prepared summary makes coming back cheap')
+  assert.equal(read({ time: T - 1000 }).length, 1)
+})
+test('coming back to a cold chat costs much more than to a warm one', () => {
+  const chat = { model: 'claude-opus-5-6', tokens: 500000, isShort: false }
+  const cold = C.priceOf({ ...chat, isCold: true }, null, T), warm = C.priceOf({ ...chat, isCold: false }, null, T)
+  assert.ok(Math.abs(cold.cost - 4) < 1e-9 && Math.abs(warm.cost - 0.1) < 1e-9)
+  assert.ok(Math.abs(cold.kwh - 0.245) < 1e-9 && Math.abs(warm.kwh - 0.0195) < 1e-9)
+  assert.equal(cold.percent, null, 'no percentages until the limit is calibrated')
+  assert.equal(C.rates(['claude-opus-5-6', null], null, T), null)
+  assert.equal(C.newChat([], null), null)
+})
+test('the band only warns about a big chat that is cold and has no summary', () => {
+  const cache = { expiresAt: T, recacheTokens: 640000 }, rates = { models: { a: 2 }, any: 4 }
+  assert.deepEqual(P.coldChat(cache, false, T, rates, 'a'), { tokens: 640000, percent: 1.28 })
+  assert.equal(P.coldChat(cache, false, T, rates, 'b').percent, 2.56)
+  assert.equal(P.coldChat(cache, false, T, null, 'a').percent, null)
+  const real = { models: { 'claude-opus-5': 3, 'claude-opus-5-5': 2.5, 'claude-opus-5-6': 2 }, any: 9 }, percent = model => P.coldChat({ ...cache, recacheTokens: 1e6 }, false, T, real, model).percent
+  for (const name of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'Opus 5.6', 'opus', 'opus[1m]']) assert.equal(percent(name), 2, name)
+  assert.equal(percent('Opus 5.5'), 2.5)
+  assert.equal(percent('claude-opus-5'), 3)
+  for (const name of ['', undefined, 'sonnet']) assert.equal(percent(name), 9, 'an unknown model gets the usual rate')
+  assert.equal(P.coldChat({ recacheTokens: 640000 }, false, T, null, 'a').tokens, 640000)
+  for (const c of [undefined, {}, { ...cache, expiresAt: T + 1 }, { ...cache, recacheTokens: 99999 }]) assert.equal(P.coldChat(c, false, T, rates, 'a'), null)
+  assert.equal(P.coldChat(cache, true, T, rates, 'a'), null)
+  assert.equal(P.explainCold({ tokens: 640000, percent: 1.28 }), 'This chat has cooled down. The next message will process 640K tokens again, about 1.3% of the 5-hour limit')
+  assert.equal(P.explainCold({ tokens: 640000, percent: 1.28 }, 'ru'), 'Чат остыл. Следующее сообщение заново обработает 640 тыс. токенов, это около 1,3% лимита за 5 часов')
+  assert.equal(P.explainCold({ tokens: 640000, percent: null }, 'ru'), 'Чат остыл. Следующее сообщение заново обработает 640 тыс. токенов')
+})
+test('electricity: from tokens, also for weeks saved by earlier versions', () => {
+  assert.ok(Math.abs(U.energy({ in: 1e6, out: 1e6, read: 1e6, write: 1e6 }) - 2.869) < 1e-9)
+  const stats = { requests: 1, in: 0, out: 1e6, read: 0, write: 0, cost: 1 }
+  const archive = { 5: { from: 5, to: 6, stats, days: [{ from: 5, to: 6, stats }, { from: 6, to: 7, isFuture: true }] } }
+  const view = V.build({ data: os.tmpdir(), config: ON, reading: null, samples: [], events: [], titles: {}, archive, now: T })
+  assert.equal(view.weeks[0].stats.kwh, 1.95)
+  assert.equal(view.weeks[0].days[0].stats.kwh, 1.95)
+  assert.equal(archive[5].stats.kwh, undefined, 'the archive that was read stays as it was')
+  assert.equal(view.chats, null, 'no list until the transcripts are read')
+})
+test('the price of a kilowatt-hour is optional', () => {
+  assert.equal(P.cleanConfig({ kwhPrice: 5.2 }).kwhPrice, 5.2)
+  for (const bad of [undefined, null, 0, -1, '5', NaN]) assert.equal(P.cleanConfig({ kwhPrice: bad }).kwhPrice, null)
 })

@@ -43,7 +43,7 @@ http.createServer((req, res) => {
       send('message_stop', {})
       res.end()
     }
-    send('message_start', { message: { id, type: 'message', role: 'assistant', model: q.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } })
+    send('message_start', { message: { id, type: 'message', role: 'assistant', model: q.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1, cache_creation_input_tokens: s.cached ?? 0, cache_read_input_tokens: 0, ...(s.cached ? { cache_creation: { ephemeral_1h_input_tokens: s.cached, ephemeral_5m_input_tokens: 0 } } : {}) } } })
     if (!wantsTool) {
       send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
       send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'done' } })
