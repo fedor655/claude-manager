@@ -143,7 +143,7 @@ test('counting: repeats, appended data, an unfinished line, service lines', () =
   fs.mkdirSync(root, { recursive: true })
   const a = path.join(root, 'a.jsonl'), now = T + H
   fs.writeFileSync(a, [row('m1', T, 5), row('m1', T, 5), row('m1', T + 5, 9), prompt(T), prompt(T, { isMeta: true }), '{"type":"custom-title","customTitle":"My chat","sessionId":"s1"}', JSON.stringify({ type: 'assistant', timestamp: new Date(T).toISOString(), message: { id: 'x', model: '<synthetic>', usage: { input_tokens: 0 } } }), 'junk "type":"assistant" "usage":{', ''].join('\n'))
-  const run = () => U.update({ roots: [path.join(dir, 'projects')], dir: stats, now })
+  const run = more => U.update({ roots: [path.join(dir, 'projects')], dir: stats, now, ...more })
   let r = run()
   assert.equal(r.events.filter(e => e.kind === 'q').length, 1)
   assert.equal(r.events.find(e => e.kind === 'q').out, 9)
@@ -162,6 +162,18 @@ test('counting: repeats, appended data, an unfinished line, service lines', () =
   assert.equal(run().events.length, 6, 'a rewritten file is read again without repeats')
   fs.rmSync(path.join(stats, 'events.tsv'))
   assert.equal(run().events.length, 6, 'a lost count is rebuilt')
+  // While the window is open: what is counted stays in memory, and only files that have changed are looked at.
+  const memory = {}, b = path.join(root, 'fork.jsonl'), live = changed => run({ memory, changed }).events.length
+  assert.equal(live(null), 6)
+  fs.appendFileSync(a, row('m10', T + 50, 1) + '\n')
+  assert.equal(live([b]), 6, 'the changed file was not named')
+  assert.equal(live([a]), 7)
+  assert.equal(run({ memory, changed: [] }).transcripts.length, 2, 'the list of transcripts stays whole')
+  fs.appendFileSync(b, row('m11', T + 60, 1, { sid: 's2' }) + '\n')
+  assert.equal(live(null), 8, 'a look at all files finds everything')
+  fs.rmSync(b)
+  assert.deepEqual([live([b]), run({ memory, changed: [] }).transcripts.length], [8, 1], 'a deleted chat stays counted')
+  assert.equal(run().events.length, 8, 'and all of it is on the disk')
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
