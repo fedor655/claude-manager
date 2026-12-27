@@ -1,4 +1,4 @@
-﻿# Builds and installs Limit Pause: the window, the mod for all Claude Code chats and a desktop shortcut.
+﻿# Builds and installs Claude Manager: the window, the mod for all Claude Code chats and a desktop shortcut.
 # Run it again to update. Settings and history are kept.
 param(
     [string]$ClaudeHome = $(if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }),
@@ -29,7 +29,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The window did not compile.' }
 $stop = $null
 $wasShown = [Threading.EventWaitHandle]::TryOpenExisting('LimitPauseRowsStop', [ref]$stop)
 if ($wasShown) { [void]$stop.Set(); $stop.Dispose(); Get-Process LimitPause -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and -not $_.MainWindowTitle } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
-try { Copy-Item $build $exe -Force } catch { throw "Close the Limit Pause window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
+try { Copy-Item $build $exe -Force } catch { throw "Close the Claude Manager window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
 
 foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
 $utf8 = New-Object Text.UTF8Encoding $false
@@ -60,8 +60,14 @@ if ($open) {
 }
 
 # The shortcut
-$name = if ($Language -eq 'ru') { 'Пауза Claude' } else { 'Limit Pause' }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $ShortcutFolder "$name.lnk"))
+$shell = New-Object -ComObject WScript.Shell
+foreach ($old in 'Limit Pause', 'Пауза Claude') {
+    # The name until version 2.6
+    $path = Join-Path $ShortcutFolder "$old.lnk"
+    if ((Test-Path $path) -and $shell.CreateShortcut($path).TargetPath -eq $exe) { Remove-Item -LiteralPath $path -Force -Confirm:$false }
+}
+$name = if ($Language -eq 'ru') { 'Менеджер Claude' } else { 'Claude Manager' }
+$link = $shell.CreateShortcut((Join-Path $ShortcutFolder "$name.lnk"))
 $link.TargetPath = $exe
 $link.WorkingDirectory = $app
 $link.IconLocation = "$exe,0"

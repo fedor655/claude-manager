@@ -1,4 +1,4 @@
-// The Limit Pause mod. It runs inside every Claude Code chat:
+// The Claude Manager mod. It runs inside every Claude Code chat:
 //  1) after a reply from the model it saves the limit percentages to a shared file;
 //  2) now and then it asks the Claude app for its summary, the only place that reports the weekly Fable limit;
 //  3) before the next request to the model it waits if usage has reached the chosen threshold;
@@ -16,8 +16,8 @@ const hold = atom({ plugin: 'limit-pause', key: 'hold' } as const, null)
 const cold = atom({ plugin: 'limit-pause', key: 'cold' } as const, null)
 
 const TEXT: Record<string, { toast: string; band: string; button: string; hide: string }> = {
-  en: { toast: 'Chat paused: ', band: 'Limit Pause: ', button: 'Continue this chat', hide: 'Hide' },
-  ru: { toast: 'Чат на паузе: ', band: 'Пауза Claude: ', button: 'Продолжить этот чат', hide: 'Скрыть' },
+  en: { toast: 'Chat paused: ', band: 'Claude Manager: ', button: 'Continue this chat', hide: 'Hide' },
+  ru: { toast: 'Чат на паузе: ', band: 'Менеджер Claude: ', button: 'Продолжить этот чат', hide: 'Скрыть' },
 }
 
 const CHECK_SECONDS = 10 // how often a waiting chat looks at the settings and limits again

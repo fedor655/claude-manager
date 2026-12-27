@@ -1,8 +1,8 @@
-# Limit Pause
+# Claude Manager
 
 Pauses your Claude Code chats before you run out of usage, and shows how much this PC spends compared to your other devices. For Windows.
 
-![The Limit Pause window: chats that are warm and chats that have cooled down, three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
+![The Claude Manager window: chats that are warm and chats that have cooled down, three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
 
 *The numbers and chats in the screenshot are made up.*
 
@@ -11,7 +11,7 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 - **Pauses at a threshold you choose.** Set a percentage for the 5-hour limit, the weekly limit and the weekly Fable limit. When usage gets there, every chat waits before its next request and resumes by itself after the reset. Subagents wait too. The Fable threshold only stops chats that use Fable.
 - **Tells you why a chat is silent.** A paused chat shows the reason, the time it will resume, and a button to continue anyway.
 - **Shows speed and acceleration.** See how fast each limit is being spent, hour by hour for the 5-hour limit and day by day for the weekly ones, whether you are speeding up or slowing down, and when you will reach your threshold.
-- **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Limit Pause estimates which part of it came from this PC.
+- **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC.
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
 - **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
 - **Shows the state of every chat in Claude itself (an experiment, only in this branch).** See [below](#chats-in-the-sidebar).
@@ -22,12 +22,12 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 You need Windows 10 or 11, [Node.js](https://nodejs.org) 18 or newer, and Claude Code 2.1.288 or newer, in the desktop app or in a terminal, signed in with a Claude subscription.
 
 ```powershell
-git clone https://github.com/fedor655/limit-pause
-cd limit-pause
+git clone https://github.com/fedor655/claude-manager
+cd claude-manager
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Then open **Limit Pause** from the desktop, set the thresholds and turn the pause on. It is off until you do.
+Then open **Claude Manager** from the desktop, set the thresholds and turn the pause on. It is off until you do.
 
 New chats use it right away. Chats that are already open are covered too, by a temporary hook that the installer adds to `~/.claude/settings.json`. At least one chat has to report the percentages, so open a new chat or type `/reload-plugins` in an open one. The window warns you if there is none.
 
@@ -53,20 +53,22 @@ Turn on **Show in Claude** in the window, next to the list of big chats. Then in
 
 There is a second look, **Fill**, with the same colors over the whole row. To hide all of it for a while, click the icon near the clock.
 
-Mods cannot draw in the sidebar, and Limit Pause does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. While you scroll, it also looks at a strip of the sidebar on the screen, 64 pixels wide, to keep up with the list. Those pictures are compared in memory and never saved.
+Mods cannot draw in the sidebar, and Claude Manager does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. While you scroll, it also looks at a strip of the sidebar on the screen, 64 pixels wide, to keep up with the list. Those pictures are compared in memory and never saved.
 
 It is an experiment, and there are limits:
 
-- An update of the Claude app can move things around. Then nothing is shown until Limit Pause is updated.
+- An update of the Claude app can move things around. Then nothing is shown until Claude Manager is updated.
 - The app does not say which chat a row is, so it is found by its title. If several chats have the same title, the one used last is taken to be the first.
 - After a restart of the PC it is back once you open the window.
 
 ## How it works
 
-Limit Pause has two parts:
+Claude Manager has two parts:
 
 - **A Claude Code mod** runs inside every chat. After each reply it saves the limit percentages that came with it, and before the next request it waits if a threshold is reached. The Fable percentage does not come with replies, so the mod asks the Claude desktop app for its usage summary. It also does this every ten minutes while your chats are idle, so that the charts show what other devices spend. No model is involved and no usage is spent.
 - **A window** shows the data and saves your settings. While it is open, a new answer shows up in it within a few seconds. The pause does not depend on it, so you can close it.
+
+Until version 2.6 the program was called Limit Pause. Its folder and the mod are still called `limit-pause`, so your settings and history stay where they are.
 
 Claude Code cannot load a mod into a chat that is already open. For such chats the installer adds a hook, the guard, which waits in the same way but relies on the percentages from chats that have the mod. It cannot show a message in the chat, so it opens the window when it starts a pause. Once those chats are closed, the window removes the hook. Before the change, your settings are copied to `~/.claude/limit-pause/settings.backup.json`.
 
@@ -76,7 +78,7 @@ If anything is missing or broken, chats keep running without a pause. They never
 
 The account percentages are the ones Claude itself reports.
 
-The split between devices is an estimate. The transcripts on this PC show what each request cost at API prices. Limit Pause compares that with how fast the account percentage grew, works out what 1% of the limit costs, and attributes the rest to other devices, including your phone and claude.ai. In simulations the result is usually within a quarter of the true value. For Fable it is rougher until enough readings have been collected.
+The split between devices is an estimate. The transcripts on this PC show what each request cost at API prices. Claude Manager compares that with how fast the account percentage grew, works out what 1% of the limit costs, and attributes the rest to other devices, including your phone and claude.ai. In simulations the result is usually within a quarter of the true value. For Fable it is rougher until enough readings have been collected.
 
 A reply can bring an old percentage, for example in a chat that was silent for hours. Inside a window usage only grows, so a lower percentage counts only after it has lasted for a minute and a half, or when the Claude app itself reports it. Then it is an early reset.
 
@@ -86,7 +88,7 @@ Electricity is the roughest number here. Anthropic publishes nothing about it, s
 
 ## Privacy
 
-Everything stays on your PC, and Limit Pause makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar and a strip of it on the screen. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
+Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar and a strip of it on the screen. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
 
 ## Good to know
 
@@ -121,7 +123,7 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 
 ## Roadmap
 
-- **Each device on its own.** Today all other devices share one bar. The plan is to install Limit Pause on every PC and let the copies exchange their numbers, without chat titles or texts, through a shared folder such as OneDrive.
+- **Each device on its own.** Today all other devices share one bar. The plan is to install Claude Manager on every PC and let the copies exchange their numbers, without chat titles or texts, through a shared folder such as OneDrive.
 
 ## License
 
