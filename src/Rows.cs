@@ -1,7 +1,7 @@
 // Shows the state of the chats in the sidebar of the Claude app. An experiment, started by the switch in the window: --rows
 // Two looks. "lights": a square before the title and a scale of the context under it. While the chat is warm, the square is
-// green and runs down. Once it is empty, the chat has cooled down and the square turns red. "fill": the same over the whole
-// row. In both a white light blinks while the chat is working, a chat that a limit has cut off is orange, and pointing at a
+// green: a bright one runs down and leaves a dark one. Once the bright one is gone, the chat has cooled down and the square
+// turns red. "fill": the same over the whole row. In both a white light blinks while the chat is working, a chat that a limit has cut off is orange, and pointing at a
 // row tells everything about it.
 //
 // The app itself is not touched. A see-through window lies right above it and lets every click through.
@@ -70,8 +70,38 @@ partial class Panel
         // What a chat has spent since it began.
         class Spent { public string Key; public double Requests, Messages, Tokens, Cost, Kwh; }
 
-        // One row, in screen pixels. Text: where the title begins.
-        class Row { public string Key; public Rect Place; public double Text; }
+        // What the light at the end of a row says. Error is known from the logs: Claude stopped in the middle, at a limit or because of an error.
+        enum Sign { None, Running, Unread, Waiting, Error }
+
+        // The app has a small dot there and writes its meaning behind the title for screen readers. These are its words, in all of its languages.
+        static readonly Dictionary<string, Sign> Signs = SignWords();
+        static Dictionary<string, Sign> SignWords()
+        {
+            var all = new Dictionary<string, Sign>();
+            Action<Sign, string> add = delegate(Sign sign, string words) { foreach (string w in words.Split('|')) all[w] = sign; };
+            add(Sign.Running, "Running|Em execução|चल रहा है|실행 중|Läuft|En ejecución|In esecuzione|En cours|Berjalan|実行中");
+            add(Sign.Running, "Using the browser|Usando o navegador|ब्राउज़र का उपयोग कर रहे हैं|브라우저 사용|Browser wird verwendet|Usando el navegador|Utilizzo del browser|Utilisation du navigateur|Menggunakan browser|ブラウザを使用中");
+            add(Sign.Unread, "Unread response|Resposta não lida|बिना पढ़ा जवाब|읽지 않은 응답|Ungelesene Antwort|Respuesta no leída|Risposta non letta|Réponse non lue|Respons yang belum dibaca|未読の返答");
+            add(Sign.Waiting, "Awaiting input|Aguardando entrada|इनपुट की प्रतीक्षा में|입력 대기 중|Warte auf Eingabe|Esperando entrada|In attesa di input|En attente de saisie|Menunggu input|入力待ち");
+            add(Sign.Waiting, "Awaiting answer|Aguardando resposta|उत्तर की प्रतीक्षा है|답변 대기 중|Warte auf Antwort|Esperando respuesta|In attesa di risposta|En attente de réponse|Menunggu jawaban|回答待ち");
+            return all;
+        }
+
+        // One row, in screen pixels. Text: where the title begins. Sign: what the app says.
+        class Row
+        {
+            public string Key;
+            public Rect Place;
+            public double Text;
+            public Sign Sign;
+
+            // The app's word counts, but a chat that a limit has cut off is only unread for the app.
+            public Sign SignWith(Chat c)
+            {
+                Sign told = Sign != Sign.None ? Sign : c != null && c.IsBusy ? Sign.Running : Sign.None;
+                return told != Sign.Running && c != null && c.Cut > 0 ? Sign.Error : told;
+            }
+        }
 
         // The sidebar at a moment when it stood still, with the rows that are out of sight.
         class Look
@@ -88,7 +118,7 @@ partial class Panel
             public bool IsSame(Look b)
             {
                 if (View != b.View || !Frame.Equals(b.Frame) || Rows.Count != b.Rows.Count) return false;
-                for (int i = 0; i < Rows.Count; i++) if (Rows[i].Key != b.Rows[i].Key || Rows[i].Place != b.Rows[i].Place) return false;
+                for (int i = 0; i < Rows.Count; i++) if (Rows[i].Key != b.Rows[i].Key || Rows[i].Place != b.Rows[i].Place || Rows[i].Sign != b.Rows[i].Sign) return false;
                 return true;
             }
         }
@@ -103,7 +133,7 @@ partial class Panel
         StreamWriter ask;               // to rows.mjs
         string asked = "[]";            // the rows that were asked about last
         volatile bool isOver, isPointed, isHidden, isFill;
-        volatile int pressedAt = Environment.TickCount - 60000; // a button of the mouse, over the sidebar
+        volatile int pressedAt = Environment.TickCount - 60000; // a reason to look closely: a click in the sidebar, or a chat has begun to work or ended
         volatile int wokenAt = Environment.TickCount - 60000;   // a reason to follow the list
         volatile int movedAt = Environment.TickCount - 60000;   // the list has moved
         volatile Look look;             // what the glass is painted for. null: nothing to show
@@ -199,8 +229,8 @@ partial class Panel
         static readonly System.Windows.Automation.Condition Links = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink);
         static readonly System.Windows.Automation.Condition LinksAndTexts = new OrCondition(Links, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
 
-        // The title of a row, and how far from the edge it begins. By the whole text of the row.
-        class Title { public string Text; public double Left; }
+        // The title of a row, how far from the edge it begins, and what the app's dot says. By the whole text of the row.
+        class Title { public string Text; public double Left; public Sign Sign; }
         readonly Dictionary<string, Title> titles = new Dictionary<string, Title>();
 
         void Watch()
@@ -303,7 +333,7 @@ partial class Panel
                 string key = nth + " " + (title.Text ?? name);
                 question.Add(new Dictionary<string, object> { { "key", key }, { "name", title.Text ?? name }, { "isTitle", title.Text != null } });
                 if (place.IsEmpty) continue;
-                r.Rows.Add(new Row { Key = key, Place = place, Text = place.X + title.Left });
+                r.Rows.Add(new Row { Key = key, Place = place, Text = place.X + title.Left, Sign = title.Sign });
                 if (!place.IntersectsWith(r.View)) continue;
                 if (r.First == null) { r.First = e; r.FirstPlace = place; }
                 r.Last = e;
@@ -318,23 +348,31 @@ partial class Panel
         void LearnTitles(AutomationElement sidebar)
         {
             if (titles.Count > 2000) titles.Clear();
-            AutomationElement row = null;
+            string name = "";
+            Rect around = new Rect();
+            Title title = null; // of the row that the texts belong to
             foreach (AutomationElement e in Ask(sidebar, LinksAndTexts, true))
             {
                 Rect place = e.Cached.BoundingRectangle;
+                string words = e.Cached.Name ?? "";
                 if (e.Cached.ControlType == ControlType.Hyperlink)
                 {
-                    row = e;
-                    titles[e.Cached.Name ?? ""] = new Title { Left = 15 };
+                    name = words;
+                    around = place;
+                    titles[name] = title = new Title { Left = 15 };
                     continue;
                 }
-                if (row == null) continue;
-                Rect around = row.Cached.BoundingRectangle;
-                string name = row.Cached.Name ?? "", words = e.Cached.Name;
-                if (place.IsEmpty || place.X < around.X || place.X > around.Right || place.Y < around.Y || place.Y > around.Bottom) { row = null; continue; }
-                if (string.IsNullOrWhiteSpace(words) || !name.StartsWith(words, StringComparison.Ordinal)) continue;
-                titles[name] = new Title { Text = words, Left = place.X - around.X };
-                row = null;
+                if (title == null || string.IsNullOrWhiteSpace(words)) continue;
+                if (title.Text != null)
+                {
+                    Sign sign;
+                    if (Signs.TryGetValue(words, out sign) && name.IndexOf(words, title.Text.Length, StringComparison.Ordinal) > 0) title.Sign = sign;
+                    continue;
+                }
+                if (place.IsEmpty || place.X < around.X || place.X > around.Right || place.Y < around.Y || place.Y > around.Bottom) { title = null; continue; }
+                if (!name.StartsWith(words, StringComparison.Ordinal)) continue;
+                title.Text = words;
+                title.Left = place.X - around.X;
             }
         }
 
@@ -554,11 +592,14 @@ partial class Panel
         {
             if (given.ContainsKey("rows"))
             {
+                var had = chats;
                 chats = new Dictionary<string, Chat>();
                 foreach (var x in Obj(Get(given, "rows")))
                 {
                     var c = Obj(x.Value);
                     chats[x.Key] = new Chat { Tokens = NumOr(Get(c, "tokens"), 0), UsedAt = NumOr(Get(c, "usedAt"), 0), ColdAt = NumOr(Get(c, "coldAt"), 0), Lives = NumOr(Get(c, "lives"), 3600e3), IsReady = Is(c, "isReady"), IsBusy = Is(c, "isBusy"), Cut = NumOr(Get(c, "cut"), 0), IsLimit = Is(c, "isLimit"), Cold = Num(Get(c, "cold")), Warm = Num(Get(c, "warm")) };
+                    Chat was;
+                    if (had.TryGetValue(x.Key, out was) && was.IsBusy != chats[x.Key].IsBusy) { pressedAt = Environment.TickCount; wakeWatch.Set(); } // the app's own dot changes too
                 }
                 tipShown = "";
                 Paint(false);
@@ -615,14 +656,16 @@ partial class Panel
             foreach (var row in now.Rows)
             {
                 Chat c;
-                if (!chats.TryGetValue(row.Key, out c)) continue;
+                chats.TryGetValue(row.Key, out c); // nothing is known about a chat in the cloud, but its light is shown too
+                Sign sign = row.SignWith(c);
+                if (c == null && sign == Sign.None) continue;
                 int wide = (int)row.Place.Width + edge, high = (int)row.Place.Height;
-                string state = isFill + " " + scale + " " + wide + "x" + high + " " + (row.Text - row.Place.X) + c.IsCold(time) + Math.Ceiling(c.Warmth(time) * 60) + c.IsBusy + (c.Cut > 0) + Math.Round(c.Tokens / Million * 300);
+                string state = isFill + " " + scale + " " + wide + "x" + high + " " + (row.Text - row.Place.X) + sign + (c == null ? "" : c.IsCold(time) + " " + Math.Ceiling(c.Warmth(time) * 60) + " " + Math.Round(c.Tokens / Million * 300));
                 Sprite sprite;
                 if (!sprites.TryGetValue(row.Key, out sprite) || sprite.State != state)
                 {
                     var visual = new DrawingVisual();
-                    using (var dc = visual.RenderOpen()) Draw(dc, new Rect(edge / scale, 0, row.Place.Width / scale, high / scale), (row.Text - row.Place.X + edge) / scale, c, time, isFill);
+                    using (var dc = visual.RenderOpen()) Draw(dc, new Rect(edge / scale, 0, row.Place.Width / scale, high / scale), (row.Text - row.Place.X + edge) / scale, c, sign, time, isFill);
                     var image = new RenderTargetBitmap(wide, high, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
                     image.Render(visual);
                     var pixels = new int[wide * high];
@@ -632,7 +675,7 @@ partial class Panel
                     if (sprites.Count > 1000) sprites.Clear();
                     sprites[row.Key] = sprite;
                 }
-                shown.Add(new Sprite { Key = row.Key, Wide = wide, High = high, Pixels = sprite.Pixels, IsBusy = c.IsBusy, IsCut = c.Cut > 0, X = (int)(row.Place.X - now.View.X) - edge, Y = (int)(row.Place.Y - now.View.Y) });
+                shown.Add(new Sprite { Key = row.Key, Wide = wide, High = high, Pixels = sprite.Pixels, Sign = sign, X = (int)(row.Place.X - now.View.X) - edge, Y = (int)(row.Place.Y - now.View.Y) });
             }
             if (isChanged || shown.Count != glass.Count) glass.Put(now, shown, scale, isNew);
         }
@@ -640,7 +683,7 @@ partial class Panel
         // --- The see-through window ---
 
         // The picture of one row. X, Y: from the corner of the window. State: what the picture depends on.
-        class Sprite { public string Key, State; public int X, Y, Wide, High; public int[] Pixels; public bool IsBusy, IsCut; }
+        class Sprite { public string Key, State; public int X, Y, Wide, High; public int[] Pixels; public Sign Sign; }
 
         // Windows gets each frame as a finished picture, put together from the pictures of the rows. That takes about a millisecond.
         class Glass : Forms.NativeWindow
@@ -691,7 +734,7 @@ partial class Panel
                     }
                     look = of;
                     rows = sprites;
-                    busy = sprites.FindAll(s => s.IsBusy).Count;
+                    busy = sprites.FindAll(s => s.Sign == Sign.Running).Count;
                     lampX = (int)(16 * scale);
                     MakeGlow(scale);
                     if (isNew)
@@ -746,9 +789,9 @@ partial class Panel
                         int y = s.Y + moved + lead, from = Math.Max(0, -s.X), wide = Math.Min(s.Wide, width - s.X) - from;
                         if (y + s.High <= 0 || y >= height || wide <= 0) continue;
                         for (int line = Math.Max(0, -y); line < Math.Min(s.High, height - y); line++) Array.Copy(s.Pixels, line * s.Wide + from, frame, (y + line) * width + s.X + from, wide);
-                        if (s.Key == pointed) continue; // under the mouse the app shows its menu button there
-                        if (s.IsBusy) Shine(s.X + s.Wide - lampX, y + s.High / 2, light);
-                        else if (s.IsCut) Stamp(s.X + s.Wide - lampX, y + s.High / 2);
+                        if (s.Sign == Sign.None || s.Key == pointed) continue; // under the mouse the app shows its menu button there
+                        if (s.Sign == Sign.Error) Stamp(s.X + s.Wide - lampX, y + s.High / 2);
+                        else Shine(s.X + s.Wide - lampX, y + s.High / 2, s.Sign == Sign.Running ? 0.12 + 0.88 * light : 1, LampColor(s.Sign, IsLight)); // never quite dark, so that it can be found
                     }
                 Marshal.Copy(frame, 0, bits, frame.Length);
                 var zero = new Native.POINT();
@@ -768,7 +811,7 @@ partial class Panel
                 return Math.Round(level * 8) / 8;
             }
 
-            // A white square with round corners and a glow around it.
+            // A square with round corners and a glow around it.
             void MakeGlow(double scale)
             {
                 int half = (int)Math.Round(5.5 * scale), around = (int)Math.Round(5 * scale), size = (half + around) * 2 + 1;
@@ -810,9 +853,8 @@ partial class Panel
                 }
             }
 
-            void Shine(int middleX, int middleY, double light)
+            void Shine(int middleX, int middleY, double level, Color color)
             {
-                double level = 0.12 + 0.88 * light, color = IsLight ? 40 : 255; // never quite dark, so that it can be found
                 for (int y = 0; y < glowSize; y++)
                 {
                     int row = middleY - glowSize / 2 + y;
@@ -823,7 +865,7 @@ partial class Panel
                         double a = glow[y * glowSize + x] * level;
                         if (a <= 0 || column < 0 || column >= width) continue;
                         uint under = (uint)frame[row * width + column], made = 0;
-                        for (int k = 0; k < 32; k += 8) made |= (uint)Math.Min(255, a * (k == 24 ? 255 : color) + (under >> k & 255) * (1 - a)) << k;
+                        for (int k = 0; k < 32; k += 8) made |= (uint)Math.Min(255, a * (k == 0 ? color.B : k == 8 ? color.G : k == 16 ? color.R : 255) + (under >> k & 255) * (1 - a)) << k;
                         frame[row * width + column] = (int)made;
                     }
                 }
@@ -838,6 +880,8 @@ partial class Panel
             w.SourceInitialized += delegate { Native.SetWindowLong(Handle(w), -20, Native.GetWindowLong(Handle(w), -20) | 0x20 | 0x80 | 0x08000000); };
             return w;
         }
+
+        const double Inset = 7; // from the left edge of a row to the card, so that the squares can be seen
 
         // Shows it under a row, or above it at the end of the screen. null: hides it.
         void PointAt(string key, Rect row)
@@ -856,13 +900,14 @@ partial class Panel
             string state = key + row + Math.Floor(now / 5000) + c.IsCold(now);
             if (state == tipShown) return;
             tipShown = state;
-            tip.Content = Card(c, spent != null && spent.Key == key ? spent : null, now, kwhPrice, isLight);
+            double scale = Native.GetDpiForWindow(look.Window) / 96.0, wide = Math.Max(262, Math.Min(330, row.Width / scale - Inset)); // no wider than the row: to the right of it the app shows a tip of its own
+            tip.Content = Card(c, look.Rows.Find(r => r.Key == key).SignWith(c), spent != null && spent.Key == key ? spent : null, now, kwhPrice, isLight, wide);
             tip.UpdateLayout();
             Native.RECT size;
             Native.GetWindowRect(mine, out size);
             int height = size.Bottom - size.Top, top = (int)row.Bottom + 4;
             if (top + height > look.Frame.Bottom - 16) top = (int)row.Top - height - 4; // a maximized window reaches a little beyond the screen
-            Native.SetWindowPos(mine, IntPtr.Zero, (int)row.Left + 8, top, 0, 0, 0x1 | 0x4 | 0x10 | 0x40);
+            Native.SetWindowPos(mine, IntPtr.Zero, (int)(row.Left + Inset * scale), top, 0, 0, 0x1 | 0x4 | 0x10 | 0x40);
         }
 
         static string Lasting(double ms)
@@ -871,13 +916,13 @@ partial class Panel
             return minutes < 60 ? minutes + T(" min", " мин") : minutes / 60 + T(" h", " ч") + (minutes % 60 > 0 ? " " + minutes % 60 + T(" min", " мин") : "");
         }
 
-        static Border Card(Chat c, Spent s, double now, double? kwhPrice, bool isLight)
+        static Border Card(Chat c, Sign sign, Spent s, double now, double? kwhPrice, bool isLight, double wide)
         {
-            const double Wide = 300;
+            wide -= 2 * 12 + 2; // the padding and the frame
             var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
             var muted = new SolidColorBrush(isLight ? Color.FromRgb(106, 102, 94) : Color.FromRgb(172, 167, 157));
             var track = new SolidColorBrush(isLight ? Color.FromRgb(230, 227, 219) : Color.FromRgb(61, 58, 55));
-            var box = new StackPanel { Width = Wide };
+            var box = new StackPanel { Width = wide };
             Func<string, bool, TextBlock> words = (text, isMain) => new TextBlock { Text = text, FontFamily = new FontFamily("Segoe UI"), FontSize = 13, Foreground = isMain ? ink : muted, FontWeight = isMain ? FontWeights.SemiBold : FontWeights.Normal };
             Action<string, string, bool, double> line = delegate(string left, string right, bool isMain, double gap)
             {
@@ -889,24 +934,26 @@ partial class Panel
                 row.Children.Add(words(left, isMain));
                 box.Children.Add(row);
             };
-            Action<double, Brush> bar = delegate(double part, Brush fill)
+            Action<double, Brush, Brush> bar = delegate(double part, Brush fill, Brush empty)
             {
                 var row = new Grid { Height = 6, Margin = new Thickness(0, 5, 0, 0) };
-                row.Children.Add(new Border { Background = track, CornerRadius = new CornerRadius(3) });
-                if (part > 0) row.Children.Add(new Border { Background = fill, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(6, Wide * Math.Min(1, part)) });
+                row.Children.Add(new Border { Background = empty, CornerRadius = new CornerRadius(3) });
+                if (part > 0) row.Children.Add(new Border { Background = fill, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(6, wide * Math.Min(1, part)) });
                 box.Children.Add(row);
             };
 
             double remains = Math.Max(0, c.ColdAt - now), warmth = remains > 0 && c.Lives > 0 ? Math.Min(1, remains / c.Lives) : 0, share = c.Tokens / Million;
-            if (c.IsBusy) line(T("Working now", "Сейчас работает"), "", true, 0);
-            else if (c.Cut > 0) line(c.IsLimit ? T("Stopped at a limit", "Оборвался на лимите") : T("Stopped by an error", "Оборвался на ошибке"), Ago(c.Cut), true, 0);
+            if (sign == Sign.Running) line(T("Working now", "Сейчас работает"), "", true, 0);
+            if (sign == Sign.Waiting) line(T("Waiting for you", "Ждёт тебя"), "", true, 0);
+            if (sign == Sign.Unread) line(T("Has an unread answer", "Есть непрочитанный ответ"), "", true, 0);
+            if (sign == Sign.Error) line(c.IsLimit ? T("Stopped at a limit", "Оборвался на лимите") : T("Stopped by an error", "Оборвался на ошибке"), Ago(c.Cut), true, 0);
             line(remains > 0 ? T("Warm", "Тёплый") : T("Cooled down", "Остыл"), remains > 0 ? T("cools down in ", "остынет через ") + Lasting(remains) : Ago(c.ColdAt), true, box.Children.Count > 0 ? 9 : 0);
-            bar(remains > 0 ? warmth : 1, new SolidColorBrush(remains > 0 || c.IsReady ? Green : Red));
+            bar(remains > 0 ? warmth : 1, new SolidColorBrush(remains > 0 || c.IsReady ? Green : Red), new SolidColorBrush(Green) { Opacity = Drained });
             line(T("Context", "Контекст"), T(Count(c.Tokens) + " of 1M, ", Count(c.Tokens) + " из 1 млн, ") + Whole(share * 100), true, 11);
-            bar(share, Scale(0, Wide, 1));
+            bar(share, Scale(0, wide, 1), track);
             double? next = c.IsCold(now) ? c.Cold : c.Warm;
-            if (remains <= 0 && c.IsReady) line(T("Next message", "Следующее сообщение"), T("cheap, a summary is ready", "дёшево, пересказ готов"), false, 9);
-            else if (next.HasValue) line(T("Next message", "Следующее сообщение"), Fine(next.Value) + T(" of the 5-hour limit", " лимита за 5 ч"), false, 9);
+            if (remains <= 0 && c.IsReady) line(T("Next answer", "Цена ответа"), T("cheap, a summary is ready", "низкая, пересказ готов"), false, 9);
+            else if (next.HasValue) line(T("Next answer", "Цена ответа"), Fine(next.Value) + T(" of the 5 h limit", " лимита за 5 ч"), false, 9);
 
             line(T("Spent in this chat", "Потрачено в чате"), s == null ? T("counting…", "считаю…") : Count(s.Tokens) + T(" tokens", " токенов"), true, 12);
             line(T("At API prices", "По ценам API"), s == null ? "" : "≈ " + Money(s.Cost), false, 3);
@@ -915,7 +962,7 @@ partial class Panel
             line(T("Requests to Claude", "Запросов к Claude"), s == null ? "" : Count(s.Requests), false, 3);
             return new Border
             {
-                Child = box, Padding = new Thickness(14, 10, 14, 12), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+                Child = box, Padding = new Thickness(12, 9, 12, 11), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
                 Background = new SolidColorBrush(isLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(38, 36, 34)),
                 BorderBrush = new SolidColorBrush(isLight ? Color.FromRgb(216, 212, 202) : Color.FromRgb(74, 70, 66))
             };
@@ -924,6 +971,15 @@ partial class Panel
         // --- Drawing ---
 
         static readonly Color Green = Color.FromRgb(52, 199, 110), Yellow = Color.FromRgb(240, 190, 50), Red = Color.FromRgb(240, 76, 56), Orange = Color.FromRgb(255, 140, 0);
+
+        const double Drained = 0.36; // how much of the green is left where the time is over: dark green in a dark app, pale in a light one
+
+        static Color LampColor(Sign sign, bool isLight)
+        {
+            if (sign == Sign.Unread) return Color.FromRgb(58, 134, 255);
+            if (sign == Sign.Waiting) return Color.FromRgb(255, 200, 40);
+            return isLight ? Color.FromRgb(40, 40, 40) : Colors.White;
+        }
 
         // x, y: the middle.
         static void DrawMark(DrawingContext dc, double x, double y)
@@ -944,20 +1000,22 @@ partial class Panel
         }
 
         // text: where the title begins.
-        static void Draw(DrawingContext dc, Rect row, double text, Chat c, double now, bool isFill)
+        // c is null if nothing is known about the chat.
+        static void Draw(DrawingContext dc, Rect row, double text, Chat c, Sign sign, double now, bool isFill)
         {
             const double Corner = 8;
+            if (sign == Sign.Running) dc.DrawRoundedRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.2 }, null, row, Corner, Corner);
+            if (sign == Sign.Error) dc.DrawRoundedRectangle(new SolidColorBrush(Orange) { Opacity = 0.3 }, new Pen(new SolidColorBrush(Orange) { Opacity = 0.75 }, 1), new Rect(row.X + 0.5, row.Y + 0.5, row.Width - 1, row.Height - 1), Corner, Corner);
+            if (c == null) return;
             // A warm chat is green as far as there is time left, a cold one is all red.
             double part = Math.Max(0.02, Math.Min(1, c.Tokens / Million)), left = c.IsCold(now) ? 1 : Math.Max(0.12, c.Warmth(now));
             Color heat = c.IsCold(now) ? Red : Green;
-            if (c.IsBusy) dc.DrawRoundedRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.2 }, null, row, Corner, Corner);
-            if (c.Cut > 0) dc.DrawRoundedRectangle(new SolidColorBrush(Orange) { Opacity = 0.3 }, new Pen(new SolidColorBrush(Orange) { Opacity = 0.75 }, 1), new Rect(row.X + 0.5, row.Y + 0.5, row.Width - 1, row.Height - 1), Corner, Corner);
             if (isFill)
             {
                 const double Gap = 2;
                 double half = (row.Width - Gap) / 2, middle = row.X + half + Gap;
                 dc.PushClip(new RectangleGeometry(row, Corner, Corner));
-                dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.14 }, null, new Rect(row.X, row.Y, half, row.Height));
+                dc.DrawRectangle(new SolidColorBrush(heat) { Opacity = 0.14 }, null, new Rect(row.X, row.Y, half, row.Height));
                 dc.DrawRectangle(new SolidColorBrush(heat) { Opacity = 0.27 }, null, new Rect(row.X, row.Y, half * left, row.Height));
                 dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.14 }, null, new Rect(middle, row.Y, half, row.Height));
                 dc.DrawRectangle(Scale(middle, middle + half, 0.38), null, new Rect(middle, row.Y, part * half, row.Height));
@@ -967,7 +1025,7 @@ partial class Panel
             const double Side = 9, Thick = 3;
             var square = new Rect(row.X - 3, row.Y + (row.Height - Side) / 2, Side, Side);
             dc.PushClip(new RectangleGeometry(square, 2, 2));
-            dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.4 }, null, square);
+            dc.DrawRectangle(new SolidColorBrush(heat) { Opacity = Drained }, null, square);
             dc.DrawRectangle(new SolidColorBrush(heat), null, new Rect(square.X, square.Bottom - Side * left, Side, Side * left));
             dc.Pop();
             double wide = row.Right - 10 - text, y = row.Bottom - Thick - 2;
@@ -984,15 +1042,16 @@ partial class Panel
             var titles = new[] { "Refactor the billing module", "Fix flaky integration tests", "Migrate the data pipeline", "Landing page copy", "Write the API docs", "Explore the new codebase" };
             var list = new[]
             {
-                new Chat { Tokens = 312e3, ColdAt = now + 56 * minute, Lives = 3600e3, IsBusy = true, Cold = 0.6, Warm = 0.02 },
+                new Chat { Tokens = 312e3, ColdAt = now + 56 * minute, Lives = 3600e3, Cold = 0.6, Warm = 0.02 },
                 new Chat { Tokens = 542e3, ColdAt = now + 37.5 * minute, Lives = 3600e3, Cold = 1.0, Warm = 0.03 },
-                new Chat { Tokens = 958e3, ColdAt = now + 13 * minute, Lives = 3600e3, IsBusy = true, Cold = 1.8, Warm = 0.05 },
+                new Chat { Tokens = 958e3, ColdAt = now + 13 * minute, Lives = 3600e3, Cold = 1.8, Warm = 0.05 },
                 new Chat { Tokens = 722e3, ColdAt = now - 95 * minute, Lives = 3600e3, Cold = 1.4, Warm = 0.03, Cut = now - 155 * minute, IsLimit = true },
                 new Chat { Tokens = 64e3, ColdAt = now - 200 * minute, Lives = 3600e3, Cold = 0.1, Warm = 0.01 },
                 new Chat { Tokens = 415e3, ColdAt = now - 1500 * minute, Lives = 3600e3, Cold = 0.8, Warm = 0.02 }
             };
+            var signs = new[] { Sign.Running, Sign.None, Sign.Waiting, Sign.Error, Sign.Unread, Sign.None };
             const double Wide = 372, Tall = 34, Edge = 14, Zoom = 2;
-            var card = Card(list[1], new Spent { Requests = 1840, Messages = 96, Tokens = 612e6, Cost = 214, Kwh = 38 }, now, isRussian ? 5 : 0.17, isLight);
+            var card = Card(list[1], signs[1], new Spent { Requests = 1840, Messages = 96, Tokens = 612e6, Cost = 214, Kwh = 38 }, now, isRussian ? 5 : 0.17, isLight, 330);
             card.Measure(new Size(600, 600));
             card.Arrange(new Rect(card.DesiredSize));
             double under = card.DesiredSize.Height + 10, all = Edge * 2 + list.Length * Tall + under;
@@ -1005,10 +1064,10 @@ partial class Panel
                 {
                     var row = new Rect(Edge, Edge + i * Tall + (i > 1 ? under : 0), Wide - Edge * 2, Tall - 2);
                     dc.DrawText(new FormattedText(titles[i], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, ink, Zoom), new Point(row.X + 11, row.Y + 5));
-                    Draw(dc, row, row.X + 11, list[i], now, isFill);
-                    if (list[i].Cut > 0) DrawMark(dc, row.Right - 16, row.Y + row.Height / 2);
-                    if (!list[i].IsBusy) continue;
-                    var lamp = isLight ? Color.FromRgb(40, 40, 40) : Colors.White;
+                    Draw(dc, row, row.X + 11, list[i], signs[i], now, isFill);
+                    if (signs[i] == Sign.Error) DrawMark(dc, row.Right - 16, row.Y + row.Height / 2);
+                    if (signs[i] == Sign.Error || signs[i] == Sign.None) continue;
+                    var lamp = LampColor(signs[i], isLight);
                     dc.DrawRoundedRectangle(new SolidColorBrush(lamp) { Opacity = 0.2 }, null, new Rect(row.Right - 25, row.Y + 7, 18, 18), 6, 6);
                     dc.DrawRoundedRectangle(new SolidColorBrush(lamp), null, new Rect(row.Right - 21.5, row.Y + 10.5, 11, 11), 2.5, 2.5);
                 }

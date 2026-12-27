@@ -45,11 +45,11 @@ There is no binary to download. The installer compiles the window on your PC wit
 
 Turn on **Show in Claude** in the window, next to the list of big chats. Then in the sidebar of the Claude desktop app:
 
-- **The square** is green while the chat is warm and runs down like an hourglass. Once it is empty, the chat has cooled down and the square turns red.
+- **The square** is green while the chat is warm. Bright green runs down like sand in an hourglass and leaves dark green behind. Once it is all gone, the chat has cooled down and the square turns red.
 - **The scale** under the title is the context. It goes from green to red, a million tokens is full.
-- **A white light** blinks while the chat is working.
+- **A white light** blinks while the chat is working. **A blue one** means an unread answer, and **a yellow one** that Claude is waiting for you. These are the app's own small dots, only bigger.
 - **An orange chat with "!"** stopped in the middle, because a limit was reached or there was an error. It stays orange until you go on, for a week at most.
-- **Point at a chat** to see everything about it: how long it stays warm, the context, what the next message takes, and what the chat has spent since it began, in tokens, dollars at API prices and kilowatt-hours.
+- **Point at a chat** to see everything about it: how long it stays warm, the context, what the next answer takes, and what the chat has spent since it began, in tokens, dollars at API prices and kilowatt-hours.
 
 There is a second look, **Fill**, with the same colors over the whole row. To hide all of it for a while, click the icon near the clock.
 
