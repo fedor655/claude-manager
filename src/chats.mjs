@@ -65,13 +65,14 @@ export function cooling(last, report, now) {
 }
 
 // Big chats of the last days, the latest first. reports: what open chats with the mod say about themselves, by chat id.
-export function readChats({ transcripts, reports = {}, titles, now }) {
+// ends: a map to keep between calls, then only transcripts that have grown are opened again.
+export function readChats({ transcripts, reports = {}, titles, now, ends = new Map() }) {
   const out = new Map()
   for (const { file, size, time } of transcripts) {
     const name = path.basename(file), id = name.slice(0, -6)
     if (now - time > SHOW_DAYS * DAY || !MAIN_CHAT.test(name)) continue
-    let last
-    try { last = readEnd(file, size) } catch { continue } // busy or deleted: it will be there next time
+    if (ends.get(file)?.size !== size) try { ends.set(file, { size, last: readEnd(file, size) }) } catch { continue } // busy or deleted: it will be there next time
+    const { last } = ends.get(file)
     if (!last || now - last.t > SHOW_DAYS * DAY || last.tokens < BIG_CHAT || (out.get(id)?.usedAt ?? 0) > last.t) continue
     const { coldAt, isReady } = cooling(last, reports[id], now), isCold = now >= coldAt
     if (isCold && isReady) { out.delete(id); continue }

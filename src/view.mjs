@@ -2,6 +2,7 @@
 // Prints one JSON per line: first what is already counted, then fresh data after reading the transcripts.
 import fs from 'node:fs'
 import path from 'node:path'
+import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { cleanConfig, cleanReading, LENGTH_MS, WINDOWS, windowState } from './policy.mjs'
 import { by, energy, KEEP_DAYS, sum, update, writeAtomic } from './usage.mjs'
@@ -10,6 +11,7 @@ import { epochs, localShare, pace, percents, RESET, weekHistory } from './share.
 
 const DAY = 86400e3, WEEK = LENGTH_MS.seven_day
 const WEEKS_SHOWN = 12
+const LOOK = 3000, LOOK_ANYWAY = 15_000, LOOK_AT_ALL = 60_000 // while the window is open: if something has changed, even if not, and at every file
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) } catch { return null } }
 
 // Percentages over time: the mod's marks and recent readings, and the history kept by the Claude app itself.
@@ -117,7 +119,7 @@ function withEnergy(week) {
   return { ...add(week), days: (week.days ?? []).map(add) }
 }
 
-export function build({ data, config, reading, samples: saved, events, titles, transcripts = null, archive = {}, now }) {
+export function build({ data, config, reading, samples: saved, events, titles, transcripts = null, archive = {}, now, memory = {} }) {
   const samples = complete(saved, reading)
   const midnight = new Date(now); midnight.setHours(0, 0, 0, 0)
   const periods = { today: { from: +midnight }, month: { from: now - 30 * DAY } }
@@ -125,7 +127,9 @@ export function build({ data, config, reading, samples: saved, events, titles, t
   // The next weekly reset. Past weeks are counted back from it.
   let anchor = reading?.seven_day?.resetsAt ?? null
   while (anchor && anchor <= now) anchor += WEEK
-  const parts = anchor ? epochs(events, samples, anchor) : null
+  // The price of a percent takes the longest to work out and hardly changes.
+  if (memory.anchor !== anchor || !(now - memory.pricedAt < 60e3)) Object.assign(memory, { anchor, pricedAt: now, parts: anchor ? epochs(events, samples, anchor) : null })
+  const { parts } = memory
 
   const limits = {}
   for (const w of WINDOWS) {
@@ -154,7 +158,7 @@ export function build({ data, config, reading, samples: saved, events, titles, t
 
   // null: the transcripts have not been looked at yet.
   const reports = readReports(data, now)
-  const chats = transcripts && readChats({ transcripts, reports, titles, now }).map(c => ({ ...c, ...priceOf(c, parts, now) }))
+  const chats = transcripts && readChats({ transcripts, reports, titles, now, ends: (memory.ends ??= new Map()) }).map(c => ({ ...c, ...priceOf(c, parts, now) }))
   return {
     now, config, connected: Object.keys(reports).length, limits, periods,
     weeks: Object.values(weeks).sort((a, b) => a.from - b.from), waiting: readWaiting(data, titles, now),
@@ -194,18 +198,50 @@ export function main(args) {
   const data = args.find(a => !a.startsWith('--')) ?? path.dirname(fileURLToPath(import.meta.url))
   const claude = path.dirname(data), apps = appFolders(), file = path.join(data, 'stats', 'weeks.json')
   const roots = [path.join(claude, 'projects'), ...apps.map(a => path.join(a, 'local-agent-mode-sessions'))]
-  const print = cachedOnly => {
+  const counted = {}, worked = {} // kept between two looks
+  const print = (cachedOnly, changed = null) => {
     const now = Date.now()
     try { fs.writeFileSync(path.join(data, 'wanted'), '') } catch {} // asks chats with the mod for fresh percentages
-    const { events, titles, transcripts } = update({ roots, dir: path.join(data, 'stats'), now, cachedOnly })
+    const { events, titles, transcripts } = update({ roots, dir: path.join(data, 'stats'), now, cachedOnly, memory: counted, changed })
     const config = cleanConfig(readJson(path.join(data, 'config.json')))
     const reading = cleanReading(readJson(path.join(data, 'limits.json')))
     const archive = readJson(file) ?? {}
-    const { rates: prices, ...view } = build({ data, config, reading, samples: readSamples(data, apps), events, titles, transcripts, archive, now })
+    const { rates: prices, ...view } = build({ data, config, reading, samples: readSamples(data, apps), events, titles, transcripts, archive, now, memory: cachedOnly ? {} : worked })
     if (!cachedOnly) saveArchive(file, archive, view.weeks)
     if (prices) try { writeAtomic(path.join(data, 'rates.json'), JSON.stringify(prices)) } catch {} // for the mod
     process.stdout.write(JSON.stringify({ ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), isFresh: !cachedOnly }) + '\n')
   }
   if (!args.includes('--fresh')) { sweep(data, Date.now()); print(true) }
   print(false)
+  if (args.includes('--watch')) watch(roots, data, print)
+}
+
+// Goes on for as long as the window is open and prints again soon after something has changed.
+// The window writes "pause" when it is minimized and "go" when it is back.
+function watch(roots, data, print) {
+  const changed = new Set(), timeOf = f => { try { return fs.statSync(f).mtimeMs } catch { return 0 } }
+  const stateOf = () => ['limits.json', 'recent.json', 'marks.json', 'config.json', 'waiting'].map(f => timeOf(path.join(data, f))).join()
+  let isBlind = false // Windows does not tell about changes, so every look is at all files
+  let isPaused = false, printedAt = Date.now(), allAt = printedAt, state = stateOf()
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue
+    try {
+      fs.watch(root, { recursive: true }, (_, name) => { if (!name) allAt = 0; else if (name.endsWith('.jsonl')) changed.add(path.join(root, name)) }).on('error', () => { isBlind = true })
+    } catch { isBlind = true }
+  }
+  const look = () => {
+    const now = Date.now(), next = stateOf(), isAll = isBlind || now - allAt > LOOK_AT_ALL
+    if (isPaused || !changed.size && next === state && now - printedAt < LOOK_ANYWAY) return
+    const files = isAll ? null : [...changed]
+    changed.clear()
+    state = next
+    printedAt = now
+    if (isAll) allAt = now
+    print(false, files)
+  }
+  setInterval(look, LOOK)
+  readline.createInterface({ input: process.stdin }).on('line', line => {
+    isPaused = line === 'pause'
+    if (!isPaused) look()
+  }).on('close', () => process.exit(0))
 }

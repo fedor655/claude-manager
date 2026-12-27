@@ -74,8 +74,9 @@ partial class Panel
     readonly Dictionary<string, RadioButton> tabs = new Dictionary<string, RadioButton>();
     readonly DispatcherTimer saveSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
     Dictionary<string, object> view;
-    bool isLoading = true, isBusy, hasConfig, isPaceOld, isHistoryOld, isEveryChat, isShot;
-    DateTime paceAt, historyAt; // when the charts were drawn
+    bool isLoading = true, hasConfig, isEveryChat, isShot;
+    readonly Dictionary<string, DateTime> drawnAt = new Dictionary<string, DateTime>(); // the parts that wait while the mouse is on them
+    readonly HashSet<string> old = new HashSet<string>();                               // those that have been waiting
     int shift;                  // how many weeks back the history shows
     string picked, pickedName;  // the chosen column: "day:start", "week:start" or "pace:limit"
     double pickedAt;            // the middle of a chosen column of the speed charts, which move with time
@@ -108,8 +109,11 @@ partial class Panel
         Find<Button>("Earlier").Click += delegate { shift++; ShowHistory(); };
         Find<Button>("Later").Click += delegate { shift--; ShowHistory(); };
         Find<Canvas>("Pace").SizeChanged += delegate { ShowPace(); };
-        Find<Canvas>("Pace").MouseLeave += delegate { if (isPaceOld) ShowPace(); };
-        Find<Grid>("Bars").MouseLeave += delegate { if (isHistoryOld) ShowHistory(); };
+        foreach (string name in new[] { "Pace", "Bars", "BigChats", "Chats" })
+        {
+            string part = name;
+            Find<FrameworkElement>(part).MouseLeave += delegate { if (old.Contains(part)) Renew(part); };
+        }
         Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
         Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
         OnToggle(Find<CheckBox>("RowsOn"), delegate { ShowRowsLook(); if (!isLoading) SwitchRows(Find<CheckBox>("RowsOn").IsChecked == true); });
@@ -368,14 +372,11 @@ partial class Panel
         }
         ShowState();
         ShowSpeed();
-        // Redrawing a chart closes the tooltip on it, so a chart under the mouse waits for the mouse to leave, up to a minute.
-        isPaceOld = isHistoryOld = true;
-        var patience = TimeSpan.FromMinutes(1);
-        if (!Find<Canvas>("Pace").IsMouseOver || DateTime.Now - paceAt > patience) ShowPace();
-        if (!Find<Grid>("Bars").IsMouseOver || DateTime.Now - historyAt > patience) ShowHistory();
+        Renew("Pace");
+        Renew("Bars");
+        Renew("BigChats");
         ShowWaiting();
-        ShowBigChats();
-        ShowPeriod();
+        ShowPeriod(true);
         Find<TextBlock>("Foot").Text = newest > 0
             ? NumOr(Get(view, "connected"), 0) == 0 ? T("Percentages are as of " + Moment(newest) + ".", "Проценты получены " + When(newest) + ".")
             : T("Percentages are as of " + Moment(newest) + ". Chats with the mod keep them up to date. You can close this window, the pause works without it.",
@@ -436,12 +437,24 @@ partial class Panel
         }
     }
 
+    // Drawing a part again closes the tooltip on it. New data comes every few seconds, so the part under the mouse waits for
+    // the mouse to leave, up to a minute.
+    void Renew(string part)
+    {
+        DateTime at;
+        if (Find<FrameworkElement>(part).IsMouseOver && drawnAt.TryGetValue(part, out at) && DateTime.Now - at < TimeSpan.FromMinutes(1)) { old.Add(part); return; }
+        old.Remove(part);
+        drawnAt[part] = DateTime.Now;
+        if (part == "Pace") ShowPace();
+        else if (part == "Bars") ShowHistory();
+        else if (part == "BigChats") ShowBigChats();
+        else ShowChats();
+    }
+
     // Two charts on one time axis: how much was spent in each hour or day, and how that differs from the one before.
     void ShowPace()
     {
         const double Left = 44, Top = 26, Tall = 80, Floor = Top + Tall, Half = 27, Zero = Floor + 35 + Half, End = Zero + Half;
-        isPaceOld = false;
-        paceAt = DateTime.Now;
         var box = Find<Canvas>("Pace");
         int focused = box.Children.IndexOf(Keyboard.FocusedElement as UIElement);
         box.Children.Clear();
@@ -704,8 +717,6 @@ partial class Panel
 
     void ShowHistory()
     {
-        isHistoryOld = false;
-        historyAt = DateTime.Now;
         var weeks = List(Get(view, "weeks"));
         bool byWeeks = Find<RadioButton>("TabWeeks").IsChecked == true;
         var box = Find<Grid>("Bars");
@@ -847,13 +858,20 @@ partial class Panel
 
     // --- What this PC spent ---
 
-    void ShowPeriod()
+    // What the card with this PC's spending shows: a limit, a day, or the chosen column.
+    Dictionary<string, object> Period()
+    {
+        string key = "five_hour";
+        foreach (var t in tabs) if (t.Value.IsChecked == true) key = t.Key;
+        return picked != null ? PickedStats() : Obj(Get(Obj(Get(view, "periods")), key));
+    }
+
+    // isRefresh: only the numbers are new, not the choice.
+    void ShowPeriod(bool isRefresh = false)
     {
         Find<TextBlock>("LocalTitle").Text = T("This PC", "С этого компьютера") + (picked != null ? ", " + pickedName : "");
         if (view == null) return;
-        string key = "five_hour";
-        foreach (var t in tabs) if (t.Value.IsChecked == true) key = t.Key;
-        var p = picked != null ? PickedStats() : Obj(Get(Obj(Get(view, "periods")), key));
+        var p = Period();
         bool ready = Is(view, "isFresh") || NumOr(Get(p, "requests"), 0) > 0;
         double output = NumOr(Get(p, "out"), 0);
         double all = output + NumOr(Get(p, "in"), 0) + NumOr(Get(p, "read"), 0) + NumOr(Get(p, "write"), 0);
@@ -868,10 +886,17 @@ partial class Panel
         power.Inlines.Clear();
         power.Inlines.Add(new Run(ready ? "≈ " + Amount(kwh) + T(" kWh", " кВт·ч") : "…") { FontWeight = FontWeights.SemiBold });
         if (ready && rate.HasValue) power.Inlines.Add(new Run("  ≈ " + T("$" + Amount(kwh * rate.Value), Amount(kwh * rate.Value) + " ₽")));
+        if (isRefresh) Renew("Chats"); else ShowChats();
+    }
+
+    // The chats that spent the most in that time.
+    void ShowChats()
+    {
         var box = Find<StackPanel>("Chats");
         box.Children.Clear();
+        var p = Period();
         var chats = List(Get(p, "chats"));
-        if (!ready) { box.Children.Add(Note(T("Counting. The first time takes up to a minute.", "Считаю расход. В первый раз это занимает до минуты."))); return; }
+        if (!Is(view, "isFresh") && NumOr(Get(p, "requests"), 0) == 0) { box.Children.Add(Note(T("Counting. The first time takes up to a minute.", "Считаю расход. В первый раз это занимает до минуты."))); return; }
         if (chats.Count == 0) { box.Children.Add(Note(T("No requests from this PC in this period.", "За это время запросов с этого компьютера не было."))); return; }
         double max = 0;
         foreach (object c in chats) max = Math.Max(max, NumOr(Get(Obj(c), "cost"), 0));
@@ -953,18 +978,19 @@ partial class Panel
         return "node.exe";
     }
 
-    void Refresh(bool isFirst)
+    StreamWriter collector; // to collect.mjs, while it runs
+
+    // collect.mjs works for as long as the window is open and sends new data soon after something has changed.
+    void Collect()
     {
-        if (isBusy) return;
-        isBusy = true;
-        ThreadPool.QueueUserWorkItem(delegate
+        while (true)
         {
             string problem = null;
             try
             {
-                var start = new ProcessStartInfo(Node(), "\"" + Path.Combine(Home, "collect.mjs") + "\"" + (isFirst ? "" : " --fresh"))
+                var start = new ProcessStartInfo(Node(), "\"" + Path.Combine(Home, "collect.mjs") + "\" --watch")
                 {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = Home
                 };
                 using (var p = Process.Start(start))
@@ -972,6 +998,7 @@ partial class Panel
                     var errors = new StringBuilder();
                     p.ErrorDataReceived += (s, e) => { if (e.Data != null) errors.AppendLine(e.Data); };
                     p.BeginErrorReadLine();
+                    collector = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
                     string line;
                     while ((line = p.StandardOutput.ReadLine()) != null)
                     {
@@ -979,17 +1006,14 @@ partial class Panel
                         window.Dispatcher.BeginInvoke((Action)delegate { Apply(data); });
                     }
                     p.WaitForExit();
-                    if (p.ExitCode != 0) problem = errors.Length > 0 ? errors.ToString().Trim() : "exit code " + p.ExitCode;
+                    problem = errors.Length > 0 ? errors.ToString().Trim() : "exit code " + p.ExitCode;
                 }
             }
             catch (Exception e) { problem = e.Message; }
-            RetireGuard();
-            window.Dispatcher.BeginInvoke((Action)delegate
-            {
-                isBusy = false;
-                if (problem != null) Find<TextBlock>("Foot").Text = T("Could not read the data: ", "Не удалось прочитать данные: ") + problem.Substring(0, Math.Min(300, problem.Length));
-            });
-        });
+            collector = null;
+            window.Dispatcher.BeginInvoke((Action)delegate { Find<TextBlock>("Foot").Text = T("Could not read the data: ", "Не удалось прочитать данные: ") + problem.Substring(0, Math.Min(300, problem.Length)); });
+            Thread.Sleep(15000);
+        }
     }
 
     // The guard hook in settings.json is only needed for chats that were open before the installation.
@@ -1101,9 +1125,10 @@ partial class Panel
                     panel.window.Activate();
                 });
             }) { IsBackground = true }.Start();
-            panel.window.Loaded += delegate { panel.Refresh(true); };
+            panel.window.Loaded += delegate { new Thread(panel.Collect) { IsBackground = true }.Start(); };
+            panel.window.StateChanged += delegate { var to = panel.collector; if (to != null) try { to.WriteLine(panel.window.WindowState == WindowState.Minimized ? "pause" : "go"); } catch { } };
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
-            timer.Tick += delegate { if (panel.window.WindowState != WindowState.Minimized) panel.Refresh(false); };
+            timer.Tick += delegate { ThreadPool.QueueUserWorkItem(delegate { RetireGuard(); }); };
             timer.Start();
             app.Run(panel.window);
         }

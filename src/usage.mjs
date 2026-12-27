@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const KEEP_DAYS = 35
+const SAVE = 30_000 // how often the positions in the transcripts are saved while the same memory is used
 
 // API prices in dollars per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output.
 // Source: https://platform.claude.com/docs/en/about-claude/pricing (December 2026).
@@ -26,8 +27,10 @@ const PRICES = [
 // Haiku 5.5 costs more when the prompt is over 100,000 tokens.
 const HAIKU = { small: [0.1, 0.125, 0.2, 0.01, 0.5], large: [0.5, 0.625, 1, 0.05, 2.5] }
 
+const priced = new Map() // by model: this is asked for every request, many times over
 export function price(model) {
-  return PRICES.find(([re]) => re.test(model))?.[1] ?? (/haiku/.test(model) ? HAIKU : null)
+  if (!priced.has(model)) priced.set(model, PRICES.find(([re]) => re.test(model))?.[1] ?? (/haiku/.test(model) ? HAIKU : null))
+  return priced.get(model)
 }
 
 export function cost(e) {
@@ -151,11 +154,15 @@ export function writeAtomic(file, text) {
 
 // Brings the count up to date. Returns every event of the last KEEP_DAYS days, without repeats, the chat titles and,
 // unless only the cache was asked for, the list of transcripts: [{ file, size, time }].
-export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
+// memory: an object to keep between calls, then what is already counted is read from the disk only once.
+// changed: the only transcripts that can be different since the last call with this memory. null: look at all of them.
+export function update({ roots, dir, now = Date.now(), cachedOnly = false, memory = {}, changed = null }) {
   fs.mkdirSync(dir, { recursive: true })
   const filesPath = path.join(dir, 'files.json'), eventsPath = path.join(dir, 'events.tsv'), titlesPath = path.join(dir, 'titles.json')
   const since = now - KEEP_DAYS * 86400e3
-  const events = new Map()
+  const isStart = !memory.events
+  if (isStart) Object.assign(memory, { events: new Map(), files: {}, titles: {}, transcripts: new Map(), savedAt: 0, isSaved: true })
+  const { events, transcripts } = memory
   const put = e => {
     const had = events.get(e.id)
     // The same reply again: keep the record with the most output tokens.
@@ -163,26 +170,29 @@ export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
     events.set(e.id, had ? { ...e, t: Math.min(had.t, e.t) } : e)
     return true
   }
-  let files = {}, titles = {}, stale = 0, rows = 0
-  try {
+  let stale = 0, rows = 0
+  if (isStart) try {
     for (const row of fs.readFileSync(eventsPath, 'utf8').split('\n')) {
       if (!row) continue
       rows++
       const e = decode(row)
       if (!e || e.t < since || !put(e)) stale++
     }
-    files = JSON.parse(fs.readFileSync(filesPath, 'utf8'))
-    titles = JSON.parse(fs.readFileSync(titlesPath, 'utf8'))
-  } catch { files = {}; titles = {} }
-  const cached = () => ({ events: [...events.values()].sort((a, b) => a.t - b.t), titles })
+    memory.files = JSON.parse(fs.readFileSync(filesPath, 'utf8'))
+    memory.titles = JSON.parse(fs.readFileSync(titlesPath, 'utf8'))
+  } catch { memory.files = {}; memory.titles = {} }
+  const { files, titles } = memory
+  const cached = () => ({ events: [...events.values()].filter(e => e.t >= since).sort((a, b) => a.t - b.t), titles })
   if (cachedOnly) return cached()
 
-  const next = {}, fresh = [], transcripts = []
+  const isAll = changed === null || !transcripts.size
+  const next = isAll ? {} : { ...files }, fresh = []
   const list = []
-  for (const root of roots) for (const p of listTranscripts(root)) {
+  if (isAll) transcripts.clear()
+  for (const p of isAll ? roots.flatMap(listTranscripts) : changed) {
     let s
-    try { s = fs.statSync(p) } catch { continue }
-    transcripts.push({ file: p, size: s.size, time: s.mtimeMs })
+    try { s = fs.statSync(p) } catch { transcripts.delete(p); delete next[p]; continue }
+    transcripts.set(p, { file: p, size: s.size, time: s.mtimeMs })
     const had = files[p]
     if (had && had.off === s.size) { next[p] = had; continue }
     if (!had && s.mtimeMs < since) { next[p] = { off: s.size, old: true }; continue }
@@ -207,11 +217,15 @@ export function update({ roots, dir, now = Date.now(), cachedOnly = false }) {
   // Events first, positions second: after a crash in between, lines are read twice and repeats are dropped by id.
   if (stale > 5000 && stale > rows / 5) writeAtomic(eventsPath, [...events.values()].map(encode).join('\n') + '\n')
   else if (fresh.length) fs.appendFileSync(eventsPath, fresh.map(encode).join('\n') + '\n')
-  if (list.length || Object.keys(next).length !== Object.keys(files).length) {
+  if (list.length || Object.keys(next).length !== Object.keys(files).length) memory.isSaved = false
+  memory.files = next
+  if (!memory.isSaved && now - memory.savedAt >= SAVE) {
     writeAtomic(titlesPath, JSON.stringify(titles))
     writeAtomic(filesPath, JSON.stringify(next))
+    memory.isSaved = true
+    memory.savedAt = now
   }
-  return { ...cached(), transcripts }
+  return { ...cached(), transcripts: [...transcripts.values()] }
 }
 
 export function sum(events, from, to = Infinity) {

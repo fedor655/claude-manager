@@ -66,7 +66,7 @@ It is an experiment, and there are limits:
 Limit Pause has two parts:
 
 - **A Claude Code mod** runs inside every chat. After each reply it saves the limit percentages that came with it, and before the next request it waits if a threshold is reached. The Fable percentage does not come with replies, so the mod asks the Claude desktop app for its usage summary. It also does this every ten minutes while your chats are idle, so that the charts show what other devices spend. No model is involved and no usage is spent.
-- **A window** shows the data and saves your settings. The pause does not depend on it, so you can close it.
+- **A window** shows the data and saves your settings. While it is open, a new answer shows up in it within a few seconds. The pause does not depend on it, so you can close it.
 
 Claude Code cannot load a mod into a chat that is already open. For such chats the installer adds a hook, the guard, which waits in the same way but relies on the percentages from chats that have the mod. It cannot show a message in the chat, so it opens the window when it starts a pause. Once those chats are closed, the window removes the hook. Before the change, your settings are copied to `~/.claude/limit-pause/settings.backup.json`.
 
