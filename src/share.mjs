@@ -18,7 +18,7 @@ const MIN_GROWTH = { five_hour: 8, seven_day: 3, seven_day_fable: 3 } // anythin
 const MAIN_SHARE = 0.75 // a stretch belongs to a model that made at least this part of its cost
 const ENOUGH = 4 // with this many stretches we trust direct Fable readings over the ones derived from the weekly limit
 const MANY = 10 // with this many stretches the very largest value is treated as an outlier
-const RESET = 2 // a drop bigger than this is a reset, not rounding
+export const RESET = 2 // a drop bigger than this is a reset, not rounding
 
 // What each request weighs for a limit: its API price, corrected for promotions.
 export function charges(events, w) {

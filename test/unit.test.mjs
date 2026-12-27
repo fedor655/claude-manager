@@ -92,6 +92,40 @@ test('merging readings keeps the latest value of each window', () => {
   assert.equal(P.mergeReading(P.mergeReading(null, b), a).five_hour.used, 51)
 })
 
+test('a percentage that comes late does not lift the pause and does not look like a reset', () => {
+  const at = (used, t, resetsAt = T + 2 * H) => ({ time: t, five_hour: { used, resetsAt, time: t } })
+  const known = at(95, T), late = P.mergeReading(known, at(56, T + 60e3))
+  assert.deepEqual([late.five_hour.used, late.five_hour.low], [95, T + 60e3], 'a chat that was silent still had 56%')
+  assert.equal(P.decide(ON, P.cleanReading(JSON.parse(JSON.stringify(late))), T + 60e3).hold, true)
+  assert.equal(P.cleanReading(late).five_hour.low, T + 60e3, 'survives the file')
+  assert.equal(P.withoutLate(at(56, T + 60e3), late).five_hour, undefined, 'the history does not get it')
+  const back = P.mergeReading(late, at(96, T + 70e3))
+  assert.deepEqual([back.five_hour.used, back.five_hour.low], [96, undefined])
+  assert.equal(P.withoutLate(at(96, T + 70e3), back).five_hour.used, 96)
+  assert.equal(P.mergeReading(known, at(94, T + 60e3)).five_hour.used, 94, 'one percent is rounding')
+  assert.equal(P.mergeReading(known, at(3, T + 60e3, T + 7 * H)).five_hour.used, 3, 'a new window')
+})
+test('a real early reset counts once it has lasted, or at once if the app says so', () => {
+  const at = (used, t) => ({ time: t, seven_day: { used, resetsAt: T + 48 * H, time: t } })
+  const first = P.mergeReading(at(99, T), at(1, T + 10e3)), second = P.mergeReading(first, at(2, T + 40e3)), third = P.mergeReading(second, at(2, T + 100e3))
+  assert.deepEqual([first, second, third].map(r => r.seven_day.used), [99, 99, 2])
+  assert.equal(third.seven_day.low, undefined)
+  assert.equal(P.mergeReading(at(99, T), at(1, T + 10e3), true).seven_day.used, 1)
+  assert.equal(P.mergeSummary({ ...at(99, T), asked: 0 }, { ...at(0, T + 10e3), asked: T + 10e3 }).seven_day.used, 0)
+})
+test('late readings in the history are not taken for resets', () => {
+  const week = T + 5 * DAY, line = (t, five, seven) => ({ t, five_hour: five, seven_day: seven, begins: { five_hour: T - H, seven_day: week - 7 * DAY } })
+  const samples = [line(T, 94, 67), line(T + 60e3, 56, 62), line(T + 66e3, 95, 67), line(T + 600e3, 96, 68)]
+  assert.deepEqual(V.complete(samples, null).map(s => [s.five_hour, s.seven_day]), [[94, 67], [undefined, undefined], [95, 67], [96, 68]])
+  const list = [{ t: T + 30e3, percent: 1 }]
+  const h = S.weekHistory({ list, samples: V.complete(samples, null), from: week - 7 * DAY, to: week, now: T + H, used: 68, usedAt: T + 600e3 })
+  assert.deepEqual([Math.round(h.total), h.resets], [68, []])
+  const reset = [line(T, 100, 100), line(T + 60e3, 14, 14), line(T + 2 * H, 30, 20)]
+  assert.deepEqual(V.complete(reset, null).map(s => s.seven_day), [100, 14, 20], 'an early reset stays')
+  const next = [line(T, 94, 67), { t: T + 60e3, five_hour: 0, begins: { five_hour: T + 30e3 } }, { t: T + 20 * 60e3, five_hour: 95, begins: { five_hour: T + 30e3 } }]
+  assert.deepEqual(V.complete(next, null).map(s => s.five_hour), [94, 0, 95], 'a new window can fill up quickly')
+})
+
 // --- Counting ---
 
 const row = (id, t, out, extra = {}) => JSON.stringify({ type: 'assistant', sessionId: extra.sid ?? 's1', timestamp: new Date(t).toISOString(), message: { id, model: extra.model ?? 'claude-opus-5-6', usage: { input_tokens: 1000, output_tokens: out, cache_read_input_tokens: 1e6, cache_creation_input_tokens: 100000, cache_creation: { ephemeral_1h_input_tokens: 60000, ephemeral_5m_input_tokens: 40000 } } } })
