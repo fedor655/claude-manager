@@ -9,7 +9,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
-import { cleanConfig, cleanReading, coldChat, decide, explain, explainCold, isFable, mergeReading, mergeSummary, parseSummary, WINDOWS } from './policy.mjs'
+import { cleanConfig, cleanReading, coldChat, decide, explain, explainCold, isFable, mergeReading, mergeSummary, parseSummary, WINDOWS, withoutLate } from './policy.mjs'
 import type { Reading } from './policy.mjs'
 
 const hold = atom({ plugin: 'limit-pause', key: 'hold' } as const, null)
@@ -102,8 +102,12 @@ async function newest($: EngineInterface): Promise<Reading | null> {
   return latest === null ? shared : mergeReading(shared, latest)
 }
 
-async function save($: EngineInterface, reading: Reading): Promise<void> {
-  await writeJson($, 'limits.json', mergeReading(cleanReading(await readJson($, 'limits.json')), reading))
+// isCertain: the reading comes from the Claude app itself.
+async function save($: EngineInterface, given: Reading, isCertain = false): Promise<void> {
+  const merged = mergeReading(cleanReading(await readJson($, 'limits.json')), given, isCertain)
+  await writeJson($, 'limits.json', merged)
+  const reading = withoutLate(given, merged)
+  if (!WINDOWS.some(w => reading[w])) return
 
   // Readings of the last day, one in five minutes: the window works out the speed from them.
   const recent = await readJson($, 'recent.json')
@@ -143,7 +147,7 @@ async function askApp($: EngineInterface, every: number): Promise<void> {
   }
   if (summary === null) return
   latest = mergeSummary(await newest($), summary)
-  await save($, latest)
+  await save($, latest, true)
 }
 
 // Old percentages must not pass for fresh ones. They are saved only when a new reply brought them or when they

@@ -53,6 +53,8 @@ The account percentages are the ones Claude itself reports.
 
 The split between devices is an estimate. The transcripts on this PC show what each request cost at API prices. Limit Pause compares that with how fast the account percentage grew, works out what 1% of the limit costs, and attributes the rest to other devices, including your phone and claude.ai. In simulations the result is usually within a quarter of the true value. For Fable it is rougher until enough readings have been collected.
 
+A reply can bring an old percentage, for example in a chat that was silent for hours. Inside a window usage only grows, so a lower percentage counts only after it has lasted for a minute and a half, or when the Claude app itself reports it. Then it is an early reset.
+
 While no chat is open, there are no readings. What other devices spent in that time is spread evenly over it and drawn paler.
 
 Electricity is the roughest number here. Anthropic publishes nothing about it, so the tokens are multiplied by [Simon P. Couch's estimate](https://www.simonpcouch.com/blog/2026-01-20-cc-impact/) of watt-hours per token. The real figure can be two to three times lower or two times higher.

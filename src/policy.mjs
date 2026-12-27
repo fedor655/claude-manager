@@ -35,6 +35,7 @@ export function cleanConfig(raw) {
 
 // A reading: { time, asked, five_hour: { used, resetsAt, time }, ... }, times in milliseconds.
 // asked: when the Claude app was last asked for its summary, the only place that reports Fable.
+// low, in a window: since when lower percentages have been arriving that do not count yet, see mergeReading.
 export function cleanReading(raw) {
   if (!raw || !num(raw.time)) return null
   const out = { time: raw.time, asked: num(raw.asked) ? raw.asked : 0 }
@@ -42,6 +43,7 @@ export function cleanReading(raw) {
     const r = raw[w]
     if (r && num(r.used) && r.used >= 0) {
       out[w] = { used: r.used, resetsAt: num(r.resetsAt) ? r.resetsAt : null, time: num(r.time) ? r.time : raw.time }
+      if (num(r.low)) out[w].low = r.low
     }
   }
   return out
@@ -72,14 +74,31 @@ export function decide(config, reading, now, model) {
   return { hold: reasons.length > 0, reasons, until: reasons.length ? Math.max(...reasons.map(r => r.resetsAt)) : null }
 }
 
+const ROUNDING = 1, SAME_WINDOW = 5 * 60e3
+export const isSameWindow = (a, b) => Math.abs((a.resetsAt ?? 0) - (b.resetsAt ?? 0)) < SAME_WINDOW
+
 // Merges a new reading into the previous one: each window keeps its latest value.
-export function mergeReading(old, fresh) {
+// Usage only grows inside a window. So a lower percentage is mostly an old one that comes late: with a slow reply, or
+// from a chat that was silent for hours. But limits are sometimes reset early as well. That is why a drop has to last
+// for a while before it counts, unless isCertain: the Claude app itself says so.
+const LASTS = 90e3
+export function mergeReading(old, fresh, isCertain = false) {
   const out = { time: Math.max(old?.time ?? 0, fresh.time), asked: Math.max(old?.asked ?? 0, fresh.asked ?? 0) }
   for (const w of WINDOWS) {
     const a = old?.[w], b = fresh[w]
-    if (a && b) out[w] = (b.time ?? fresh.time) >= (a.time ?? old.time) ? b : a
-    else if (a || b) out[w] = a ?? b
+    if (!a || !b) { if (a || b) out[w] = a ?? b; continue }
+    const time = b.time ?? fresh.time
+    if (time < (a.time ?? old.time)) out[w] = a
+    else if (isCertain || !isSameWindow(a, b) || b.used >= a.used - ROUNDING || time - (a.low ?? time) >= LASTS) out[w] = b
+    else out[w] = { ...a, low: a.low ?? time }
   }
+  return out
+}
+
+// What of a new reading counts, for the history. merged: the result of merging it.
+export function withoutLate(fresh, merged) {
+  const out = { ...fresh }
+  for (const w of WINDOWS) if (fresh[w] && merged[w]?.low !== undefined) delete out[w]
   return out
 }
 
@@ -102,15 +121,14 @@ export function parseSummary(text, now) {
 // The summary can lag by a few minutes and is rounded differently from the numbers that come with replies:
 // 44% in the app and 43% in a reply mean the same. So a value close to the known one is ignored.
 // A big drop means the limit was reset early.
-const ROUNDING = 1, REAL_DROP = 5
+const REAL_DROP = 5
 export function mergeSummary(old, summary) {
   const fresh = { ...summary }
   for (const w of ['five_hour', 'seven_day']) {
     const a = old?.[w], b = summary[w]
-    const isSameWindow = a && b && Math.abs((a.resetsAt ?? 0) - (b.resetsAt ?? 0)) < 5 * 60e3
-    if (isSameWindow && b.used - a.used <= ROUNDING && a.used - b.used < REAL_DROP) delete fresh[w]
+    if (a && b && isSameWindow(a, b) && b.used - a.used <= ROUNDING && a.used - b.used < REAL_DROP) delete fresh[w]
   }
-  return mergeReading(old, fresh)
+  return mergeReading(old, fresh, true)
 }
 
 // --- Chats that have cooled down ---

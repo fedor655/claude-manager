@@ -212,6 +212,15 @@ const scenarios = {
     ok(Math.abs(expiresAt - t - 3600e3) < 60e3 && hasSummary === false, 'wrong report: ' + JSON.stringify({ expiresAt, hasSummary, t }))
     return `${early.model}, cools down ${Math.round((expiresAt - t) / 60e3)} minutes after the request`
   }],
+  late: ['old percentages from a chat that was silent do not replace newer ones', () => ({ api: { ...API, five: 56 }, config: { ...ON, on: false }, limits: { time: Date.now(), five_hour: { used: 95, resetsAt: API.fiveReset * 1000 } } }), async s => {
+    s.say('hello'); await s.reply(1)
+    const l = await s.until(() => { const x = s.json('limits.json'); return x?.seven_day && x }, 5000, 'the saved limits')
+    ok(l.five_hour.used === 95 && l.five_hour.low > 0, 'an old percentage replaced a newer one: ' + JSON.stringify(l.five_hour))
+    ok(s.json('marks.json').every(m => m[1] === null) && s.json('recent.json').every(r => r[1] === null), 'an old percentage got into the history')
+    s.write('limits.json', { ...l, five_hour: { ...l.five_hour, low: Date.now() - 100e3 } }) // it has been lower for a while now: a reset
+    s.say('again'); await s.reply(2)
+    await s.until(() => s.json('limits.json').five_hour.used === 56, 5000, 'the early reset')
+  }],
   opus: ['Fable is used up, an Opus chat keeps working', { api: { ...API, fable: 99 }, config: ON, hasApp: true, limits: { time: now, seven_day_fable: { used: 99, resetsAt: now + 4 * 86400e3 } } }, async s => { s.say('hello'); await s.reply() }],
   early: ['the limit is reset early while a chat is paused', () => ({ api: { ...API, five: 1, seven: 0, fable: 0 }, config: ON, hasApp: true, limits: { time: Date.now(), asked: Date.now() - 105e3, seven_day: { used: 99, resetsAt: API.sevenReset * 1000 } } }), async s => {
     const t = s.say('hello'); await s.paused(); await s.reply(1, 50000)

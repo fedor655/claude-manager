@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { cleanConfig, cleanReading, LENGTH_MS, WINDOWS, windowState } from './policy.mjs'
 import { by, energy, KEEP_DAYS, sum, update, writeAtomic } from './usage.mjs'
 import { newChat, priceOf, rates, readChats } from './chats.mjs'
-import { epochs, localShare, pace, percents, weekHistory } from './share.mjs'
+import { epochs, localShare, pace, percents, RESET, weekHistory } from './share.mjs'
 
 const DAY = 86400e3, WEEK = LENGTH_MS.seven_day
 const WEEKS_SHOWN = 12
@@ -33,6 +33,25 @@ export function readSamples(data, appDirs) {
   return out.filter(s => Number.isFinite(s.t)).sort((a, b) => a.t - b.t)
 }
 
+// Readings that came late: from a slow reply, or from a chat that was silent for hours and still had its old percentages.
+// Such a reading looks like an early reset, but a moment later the percentage is back where it was. Taken for a reset,
+// everything spent before would be counted again, and as spent by other devices.
+const BACK = 30 * 60e3
+export function dropLate(samples) {
+  for (const w of WINDOWS) {
+    let prev = null
+    samples.forEach((s, i) => {
+      if (typeof s[w] !== 'number') return
+      const isSame = x => prev.begin === undefined || x.begins[w] === undefined || x.begins[w] === prev.begin
+      if (prev && s[w] < prev.v - RESET && isSame(s)) {
+        for (let k = i + 1; k < samples.length && samples[k].t - s.t <= BACK && isSame(samples[k]); k++) if (samples[k][w] >= prev.v - RESET) { delete s[w]; return }
+      }
+      prev = { v: s[w], begin: s.begins[w] }
+    })
+  }
+  return samples
+}
+
 // Adds the latest reading and joins what was saved at the same moment. Only that reading and the marks know when
 // a window started, so the others learn it from them.
 export function complete(samples, reading) {
@@ -53,7 +72,7 @@ export function complete(samples, reading) {
       if (begin !== undefined && s.t < begin + LENGTH_MS[w]) s.begins[w] ??= begin
     }
   }
-  return out
+  return dropLate(out)
 }
 
 export function readWaiting(data, titles, now) {
