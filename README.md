@@ -14,7 +14,7 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 - **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Limit Pause estimates which part of it came from this PC.
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
 - **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
-- **Colors the chats in Claude itself (an experiment, only in this branch).** See [below](#colors-in-the-sidebar).
+- **Shows the state of every chat in Claude itself (an experiment, only in this branch).** See [below](#chats-in-the-sidebar).
 - **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
@@ -37,25 +37,29 @@ There is no binary to download. The installer compiles the window on your PC wit
 - **Remove:** run `uninstall.ps1`. Add `-All` to delete settings and history as well.
 - **Language:** English and Russian. The installer picks one from your Windows settings, or takes `-Language en`.
 
-## Colors in the sidebar
+## Chats in the sidebar
 
-![Chats in the sidebar: the left half is green or red, the right half is a scale from green to red. The numbers are shown under one of them](docs/rows.png)
+![Chats in the sidebar with squares, scales and white lights. One of them is orange with an exclamation mark, and the card under another one shows its numbers](docs/rows.png)
 
 *Made-up chats.*
 
-Turn on **Color them in Claude** in the window, next to the list of big chats. Then in the sidebar of the Claude desktop app:
+Turn on **Show in Claude** in the window, next to the list of big chats. Then in the sidebar of the Claude desktop app:
 
-- **The left half** of a chat is green while it is warm and red once it has cooled down.
-- **The right half** is a scale from green to red that fills up with the size of the chat. A million tokens is full.
-- **Point at a chat** to see the numbers: the tokens, when it cools down or did, and what the next message takes.
+- **The square** is green while the chat is warm and runs down like an hourglass. Once it is empty, the chat has cooled down and the square turns red.
+- **The scale** under the title is the context. It goes from green to red, a million tokens is full.
+- **A white light** blinks while the chat is working.
+- **An orange chat with "!"** stopped in the middle, because a limit was reached or there was an error. It stays orange until you go on, for a week at most.
+- **Point at a chat** to see everything about it: how long it stays warm, the context, what the next message takes, and what the chat has spent since it began, in tokens, dollars at API prices and kilowatt-hours.
 
-Mods cannot draw in the sidebar, and Limit Pause does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. The colors disappear while you scroll and come back a moment later.
+There is a second look, **Fill**, with the same colors over the whole row. To hide all of it for a while, click the icon near the clock.
+
+Mods cannot draw in the sidebar, and Limit Pause does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. While you scroll, it also looks at a strip of the sidebar on the screen, 64 pixels wide, to keep up with the list. Those pictures are compared in memory and never saved.
 
 It is an experiment, and there are limits:
 
-- An update of the Claude app can move things around. Then there are no colors until Limit Pause is updated.
+- An update of the Claude app can move things around. Then nothing is shown until Limit Pause is updated.
 - The app does not say which chat a row is, so it is found by its title. If several chats have the same title, the one used last is taken to be the first.
-- After a restart of the PC the colors are back once you open the window.
+- After a restart of the PC it is back once you open the window.
 
 ## How it works
 
@@ -82,7 +86,7 @@ Electricity is the roughest number here. Anthropic publishes nothing about it, s
 
 ## Privacy
 
-Everything stays on your PC, and Limit Pause makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the colors on, it also reads the app's list of chats and the rows of its sidebar. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
+Everything stays on your PC, and Limit Pause makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar and a strip of it on the screen. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
 
 ## Good to know
 
@@ -113,7 +117,7 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 | `src/chats.mjs` | which chats have cooled down and what coming back costs |
 | `src/view.mjs` | everything the window shows, as JSON |
 | `src/Panel.cs`, `src/*.xaml` | the window |
-| `src/Rows.cs`, `src/rows.mjs` | the colors in the sidebar: drawing them, and what is in the chats |
+| `src/Rows.cs`, `src/rows.mjs` | the state of the chats in the sidebar: drawing it, and what is in the chats |
 
 ## Roadmap
 

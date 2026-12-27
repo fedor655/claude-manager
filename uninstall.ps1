@@ -9,7 +9,7 @@ $app = Join-Path $ClaudeHome 'limit-pause'
 $mod = Join-Path $ClaudeHome 'skills\limit-pause'
 $exe = Join-Path $app 'LimitPause.exe'
 
-$stop = $null # ends the colors in the sidebar of the Claude app
+$stop = $null # ends what is shown in the sidebar of the Claude app
 if ([Threading.EventWaitHandle]::TryOpenExisting('LimitPauseRowsStop', [ref]$stop)) { [void]$stop.Set(); $stop.Dispose() }
 Get-Process LimitPause -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
 $node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source

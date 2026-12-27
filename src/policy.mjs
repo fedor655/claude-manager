@@ -21,7 +21,7 @@ export const applies = (w, model) => w !== 'seven_day_fable' || isFable(model)
 
 // Broken or partial settings become usable ones. A value we do not understand never turns the pause on.
 export function cleanConfig(raw) {
-  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en', kwhPrice: num(raw?.kwhPrice) && raw.kwhPrice > 0 ? raw.kwhPrice : null, rows: raw?.rows === true }
+  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en', kwhPrice: num(raw?.kwhPrice) && raw.kwhPrice > 0 ? raw.kwhPrice : null, rows: raw?.rows === 'fill' ? 'fill' : raw?.rows ? 'lights' : null }
   for (const w of WINDOWS) {
     const given = raw?.[w]
     const limit = num(given?.limit) ? Math.round(given.limit) : DEFAULTS[w].limit

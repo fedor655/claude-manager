@@ -112,7 +112,8 @@ partial class Panel
         Find<Grid>("Bars").MouseLeave += delegate { if (isHistoryOld) ShowHistory(); };
         Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
         Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
-        OnToggle(Find<CheckBox>("ColorRows"), delegate { if (!isLoading) SwitchRows(Find<CheckBox>("ColorRows").IsChecked == true); });
+        OnToggle(Find<CheckBox>("RowsOn"), delegate { ShowRowsLook(); if (!isLoading) SwitchRows(Find<CheckBox>("RowsOn").IsChecked == true); });
+        foreach (string name in new[] { "RowsLights", "RowsFill" }) Find<RadioButton>(name).Checked += delegate { if (!isLoading) Save(); }; // the lights notice by themselves
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
         window.MaxHeight = SystemParameters.WorkArea.Height;
@@ -127,9 +128,9 @@ partial class Panel
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
             "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
             "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
-            "S_ColorRows", T("Color them in Claude", "Раскрасить в Claude"),
-            "S_ColorRowsNote", T("Colors the chats in the sidebar of the Claude app. The left half is green while a chat is warm and red once it has cooled down.\nThe right half fills up with the size of the chat, a million tokens is full. Point at a chat to see the numbers.\nAn experiment: an update of the app can break it.",
-                "Красит чаты в левой панели Claude. Левая половина зелёная, пока чат тёплый, и красная, когда он остыл.\nПравая заполняется по мере роста чата, полная — это миллион токенов. Наведи мышку на чат, чтобы увидеть цифры.\nЭто проба: обновление Claude может её сломать."),
+            "S_Rows", T("Show in Claude", "Показывать в Claude"), "S_RowsLights", T("Lights", "Огоньки"), "S_RowsFill", T("Fill", "Заливка"),
+            "S_RowsNote", T("Shows the state of each chat in the sidebar of the Claude app.\nGreen: still warm. Red: cooled down. The scale is the context, a million tokens is full. A white light blinks while the chat is working.\nPoint at a chat to see everything about it. To hide it for a while, click the icon near the clock.\nAn experiment: an update of the app can break it.",
+                "Показывает состояние каждого чата в левой панели Claude.\nЗелёный — ещё тёплый, красный — остыл. Полоска — контекст, полная — это миллион токенов. Белый огонёк мигает, пока чат работает.\nНаведи мышку на чат, чтобы увидеть о нём всё. Чтобы скрыть на время, нажми на значок у часов.\nЭто проба: обновление Claude может её сломать."),
             "S_Speed", T("Speed", "Скорость расхода"),
             "S_ByDay", T("By day", "По дням"), "S_ByWeek", T("By week", "По неделям"),
             "S_Earlier", T("One week earlier", "Неделей раньше"), "S_Later", T("One week later", "Неделей позже"),
@@ -191,6 +192,8 @@ partial class Panel
             "Скорость за 5 часов считается по последнему часу, за неделю — по последним суткам. Справа — когда при такой скорости будет достигнут твой порог.\nНажми, чтобы увидеть графики этого лимита.");
         Find<StackPanel>("Speeds").Children.Add(r.Pick);
     }
+
+    void ShowRowsLook() { Find<StackPanel>("RowsLook").Visibility = Find<CheckBox>("RowsOn").IsChecked == true ? Visibility.Visible : Visibility.Collapsed; }
 
     // Checked and Unchecked rather than Click: that way the mouse, the keyboard and accessibility tools all work.
     void OnToggle(CheckBox box, Action also)
@@ -317,8 +320,11 @@ partial class Panel
             isLoading = true;
             var config = Obj(Get(view, "config"));
             Find<CheckBox>("On").IsChecked = Is(config, "on");
-            Find<CheckBox>("ColorRows").IsChecked = Is(config, "rows");
-            if (Is(config, "rows") && !isShot) SwitchRows(true);
+            string look = Get(config, "rows") as string;
+            Find<RadioButton>(look == "fill" ? "RowsFill" : "RowsLights").IsChecked = true;
+            Find<CheckBox>("RowsOn").IsChecked = look != null;
+            ShowRowsLook();
+            if (look != null && !isShot) SwitchRows(true);
             foreach (var r in rows)
             {
                 var c = Obj(Get(config, r.Key));
@@ -924,7 +930,7 @@ partial class Panel
         var config = new Dictionary<string, object>();
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
-        config["rows"] = Find<CheckBox>("ColorRows").IsChecked == true;
+        config["rows"] = Find<CheckBox>("RowsOn").IsChecked != true ? null : Find<RadioButton>("RowsFill").IsChecked == true ? "fill" : "lights";
         if (KwhPrice().HasValue) config["kwhPrice"] = KwhPrice().Value;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
         try
@@ -1077,7 +1083,7 @@ partial class Panel
             else if (args[i] == "en" || args[i] == "ru") isRussian = args[i] == "ru";
         }
         if (Array.IndexOf(args, "--rows") >= 0) { Rows.Run(theme); return; }
-        if (options.ContainsKey("--rows-shot")) { Rows.TakeShot(options["--rows-shot"], theme); return; }
+        if (options.ContainsKey("--rows-shot")) { Rows.TakeShot(options["--rows-shot"], theme, Array.IndexOf(args, "fill") >= 0); return; }
         var app = new Application();
         if (options.ContainsKey("--view")) { TakeShot(app, options, theme); return; }
 

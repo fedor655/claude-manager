@@ -14,10 +14,11 @@ const MAIN_CHAT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/i // trans
 
 const n = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
-// The last request of the main conversation: { t, model, tokens, ttl }. tokens is what the next request sends again.
+// The last request of the main conversation: { t, model, tokens, ttl, cut }. tokens is what the next request sends again.
+// cut: Claude stopped in the middle after it, { t, isLimit }: a limit was reached or there was an error. null: it did not.
 // Lines go from old to new. Nothing suitable -> null.
 export function lastRequest(lines) {
-  let found = null
+  let found = null, cut = null
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]
     const isAnswer = line.includes('"type":"assistant"') && line.includes('"usage":{')
@@ -27,12 +28,14 @@ export function lastRequest(lines) {
     if (o.isSidechain) continue
     if (o.type === 'system' && o.subtype === 'compact_boundary') {
       // Compacted after the last answer: only the summary is left.
-      return { t: Date.parse(o.timestamp), model: null, tokens: n(o.compactMetadata?.postTokens), ttl: HOUR }
+      return { t: Date.parse(o.timestamp), model: null, tokens: n(o.compactMetadata?.postTokens), ttl: HOUR, cut }
     }
     const m = o.message, u = m?.usage
+    // Such an end is written down like an answer, only without a model.
+    if (!found && o.type === 'assistant' && o.isApiErrorMessage === true) cut ??= { t: Date.parse(o.timestamp), isLimit: o.error === 'rate_limit' || o.apiErrorStatus === 429 }
     if (o.type !== 'assistant' || !u || !m.model || m.model === '<synthetic>') continue
     const long = n(u.cache_creation?.ephemeral_1h_input_tokens), short = n(u.cache_creation?.ephemeral_5m_input_tokens)
-    found ??= { t: Date.parse(o.timestamp), model: m.model, tokens: n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens) + n(u.output_tokens), ttl: 0 }
+    found ??= { t: Date.parse(o.timestamp), model: m.model, tokens: n(u.input_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens) + n(u.output_tokens), ttl: 0, cut }
     // An answer that added nothing to the cache does not say how long it lives, an earlier one does.
     if (long || short) { found.ttl = long ? HOUR : 5 * MINUTE; break }
   }

@@ -28,7 +28,7 @@ jobs:
           $p = Start-Process "$env:RUNNER_TEMP\claude\limit-pause\LimitPause.exe" -ArgumentList "--view `"$env:RUNNER_TEMP\demo.json`" --shot `"$env:RUNNER_TEMP\window.png`" en" -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the window did not finish in a minute' }
           if ((Get-Item "$env:RUNNER_TEMP\window.png").Length -lt 50000) { throw 'the picture is almost empty' }
-      - name: Draw the colored sidebar with made-up chats
+      - name: Draw the sidebar with made-up chats
         run: |
           $p = Start-Process "$env:RUNNER_TEMP\claude\limit-pause\LimitPause.exe" -ArgumentList "--rows-shot `"$env:RUNNER_TEMP\rows.png`" dark en" -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the drawing did not finish in a minute' }

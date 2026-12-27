@@ -1,12 +1,17 @@
-// Colors the chats in the sidebar of the Claude app. An experiment, started by the switch in the window: LimitPause.exe --rows
-// The left half of a row is green while the chat is warm and red once it has cooled down. The right half is a scale from
-// green to red that fills up with the size of the chat, a million tokens is full. Pointing at a row shows the numbers.
+// Shows the state of the chats in the sidebar of the Claude app. An experiment, started by the switch in the window: --rows
+// Two looks. "lights": a square before the title and a scale of the context under it. While the chat is warm, the square is
+// green and runs down. Once it is empty, the chat has cooled down and the square turns red. "fill": the same over the whole
+// row. In both a white light blinks while the chat is working, a chat that a limit has cut off is orange, and pointing at a
+// row tells everything about it.
 //
-// The app itself is not touched. A see-through window lies right above it and lets every click through. Where the rows are
-// it learns through accessibility, the way screen readers do. What is in the chats comes from rows.mjs.
-// To check the looks: --rows-shot picture.png [light|dark] [en|ru] draws a made-up sidebar.
+// The app itself is not touched. A see-through window lies right above it and lets every click through.
+//  - Where the rows are it learns through accessibility, the way screen readers do (Watch).
+//  - That comes a sixth of a second late. So while the list is scrolled, it looks at a narrow strip of the sidebar in each
+//    frame on the screen and finds out how far the titles have moved (Follow).
+//  - What is in the chats comes from rows.mjs (Feed).
+// An icon near the clock hides all of it with one click.
+// To check the looks: --rows-shot picture.png [fill] [light|dark] [en|ru] draws a made-up sidebar.
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -14,6 +19,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -21,15 +27,15 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 partial class Panel
 {
     // --- The switch in the window ---
 
-    const string RowsStop = "LimitPauseRowsStop"; // exists while the colors are on, setting it ends them
+    const string RowsStop = "LimitPauseRowsStop"; // exists while the lights are on, setting it ends them
 
     static void SwitchRows(bool on)
     {
@@ -44,34 +50,70 @@ partial class Panel
         finally { if (stop != null) stop.Dispose(); }
     }
 
-    // --- The colors ---
+    // --- The lights ---
 
     class Rows
     {
         const double Million = 1e6;
         const string Sidebar = "dframe-nav-scroll"; // the class of the part of the sidebar that scrolls
 
-        class Chat { public string Title; public double Tokens, UsedAt, ColdAt; public bool IsReady; public double? Cold, Warm; }
+        class Chat
+        {
+            public double Tokens, UsedAt, ColdAt, Lives, Cut; // Cut: when Claude stopped in the middle, 0: it did not
+            public bool IsReady, IsBusy, IsLimit;
+            public double? Cold, Warm;
+            public bool IsCold(double now) { return now >= ColdAt && !IsReady; }
+            // From 1 right after an answer down to 0. With a summary ready it does not matter any more, coming back is cheap.
+            public double Warmth(double now) { return IsReady ? 1 : Lives > 0 ? Math.Max(0, Math.Min(1, (ColdAt - now) / Lives)) : 0; }
+        }
 
-        // One row on the screen, in screen pixels.
-        class Row { public string Key; public Rect Place; }
+        // What a chat has spent since it began.
+        class Spent { public string Key; public double Requests, Messages, Tokens, Cost, Kwh; }
 
-        // What the sidebar showed at one moment.
-        class Look { public IntPtr Window; public Native.RECT Frame; public Rect View; public List<Row> Rows = new List<Row>(); }
+        // One row, in screen pixels. Text: where the title begins.
+        class Row { public string Key; public Rect Place; public double Text; }
 
-        readonly Window cover = Overlay(), tip = Overlay();
-        readonly Paint paint = new Paint();
-        readonly StackPanel tipText = new StackPanel();
+        // The sidebar at a moment when it stood still, with the rows that are out of sight.
+        class Look
+        {
+            public IntPtr Window;
+            public Native.RECT Frame;
+            public Rect View;
+            public readonly List<Row> Rows = new List<Row>();
+            public string Ask;                      // the question for rows.mjs
+            public AutomationElement First, Last;   // of the rows on the screen
+            public Rect FirstPlace, LastPlace;
+            public float[] Outline;                 // of the strip that Follow looks at
+
+            public bool IsSame(Look b)
+            {
+                if (View != b.View || !Frame.Equals(b.Frame) || Rows.Count != b.Rows.Count) return false;
+                for (int i = 0; i < Rows.Count; i++) if (Rows[i].Key != b.Rows[i].Key || Rows[i].Place != b.Rows[i].Place) return false;
+                return true;
+            }
+        }
+
+        readonly Glass glass = new Glass();
+        readonly Window tip = TipWindow();
+        readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
         readonly object gate = new object();
+        readonly AutoResetEvent wakeWatch = new AutoResetEvent(false), wakeFollow = new AutoResetEvent(false);
         Dictionary<string, Chat> chats = new Dictionary<string, Chat>();
-        StreamWriter ask;                 // to rows.mjs
-        string asked = "[]";              // the rows that were asked about last
-        volatile bool isOver;
-        Look look;                        // null: nothing to color
-        long secondShown;
-        string pointed;                   // the row under the mouse
-        DateTime pointedAt;
+        Spent spent;
+        StreamWriter ask;               // to rows.mjs
+        string asked = "[]";            // the rows that were asked about last
+        volatile bool isOver, isPointed, isHidden, isFill;
+        volatile int pressedAt = Environment.TickCount - 60000; // a button of the mouse, over the sidebar
+        volatile int wokenAt = Environment.TickCount - 60000;   // a reason to follow the list
+        volatile int movedAt = Environment.TickCount - 60000;   // the list has moved
+        volatile Look look;             // what the glass is painted for. null: nothing to show
+        readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>(); // the rows as they were painted last
+        string pointed, tipShown = "";  // the row under the mouse, and what the tip depends on
+        DateTime pointedAt, configAt;
+        double? kwhPrice;
+        bool isLight;
 
+        static readonly Stopwatch Since = Stopwatch.StartNew();
         static double Clock() { return (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
 
         public static void Run(string theme)
@@ -81,206 +123,382 @@ partial class Panel
             {
                 if (!isOnly) return;
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                var rows = new Rows();
-                rows.Start(theme);
-                new Thread(delegate() { stop.WaitOne(); app.Dispatcher.BeginInvoke((Action)app.Shutdown); }) { IsBackground = true }.Start();
-                app.Run();
+                var rows = new Rows { isLight = theme == "light" || theme == null && IsSystemLight() };
+                using (var icon = rows.TrayIcon())
+                {
+                    rows.Start();
+                    new Thread(delegate() { stop.WaitOne(); app.Dispatcher.BeginInvoke((Action)app.Shutdown); }) { IsBackground = true }.Start();
+                    app.Run();
+                    icon.Visible = false;
+                }
                 rows.isOver = true;
                 lock (rows.gate) if (rows.ask != null) try { rows.ask.Close(); } catch { } // rows.mjs ends with its input
             }
         }
 
-        void Start(string theme)
+        void Start()
         {
-            cover.Content = paint;
-            tip.Content = TipBox(tipText, theme == "light" || theme == null && IsSystemLight());
-            tip.SizeToContent = SizeToContent.WidthAndHeight;
-            tip.Topmost = true;
-            cover.Show();
+            ReadConfig();
+            glass.IsLight = isLight;
             tip.Show();
-            Native.ShowWindow(Handle(cover), 0);
             Native.ShowWindow(Handle(tip), 0);
-            var timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(50) };
+            var timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
             timer.Tick += delegate { Tick(); };
             timer.Start();
-            new Thread(Watch) { IsBackground = true }.Start();
-            new Thread(Feed) { IsBackground = true }.Start();
+            foreach (ThreadStart work in new ThreadStart[] { Watch, Follow, Feed }) new Thread(work) { IsBackground = true }.Start();
         }
 
-        // A window without a frame that nobody can click, focus or see in the taskbar.
-        static Window Overlay()
+        // One click hides everything or brings it back. The switch in the window ends this program.
+        Forms.NotifyIcon TrayIcon()
         {
-            var w = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, Left = -32000, Top = -32000, Width = 10, Height = 10 };
-            w.SourceInitialized += delegate { Native.SetWindowLong(Handle(w), -20, Native.GetWindowLong(Handle(w), -20) | 0x20 | 0x80 | 0x08000000); }; // see-through for the mouse, a tool window, never active
-            return w;
+            string exe = Assembly.GetExecutingAssembly().Location;
+            var icon = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(exe), Visible = true };
+            var show = new Forms.ToolStripMenuItem(T("Lights in the list of chats", "Огоньки в списке чатов"));
+            Action tell = delegate
+            {
+                show.Checked = !isHidden;
+                icon.Text = isHidden ? T("Lights are hidden, click to show them", "Огоньки скрыты, нажми, чтобы показать") : T("Click to hide the lights", "Нажми, чтобы скрыть огоньки");
+            };
+            Action toggle = delegate
+            {
+                isHidden = !isHidden;
+                if (isHidden) Show(null);
+                wakeWatch.Set();
+                tell();
+            };
+            tell();
+            show.Click += delegate { toggle(); };
+            icon.MouseClick += (s, e) => { if (e.Button == Forms.MouseButtons.Left) toggle(); };
+            icon.ContextMenuStrip = new Forms.ContextMenuStrip();
+            icon.ContextMenuStrip.Items.Add(show);
+            icon.ContextMenuStrip.Items.Add(T("Open the window", "Открыть окно"), null, delegate { try { Process.Start(exe); } catch { } });
+            return icon;
+        }
+
+        // The window saves the look and the price of a kilowatt-hour there.
+        void ReadConfig()
+        {
+            try
+            {
+                var time = File.GetLastWriteTimeUtc(ConfigPath);
+                if (time == configAt) return;
+                string text = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                configAt = time;
+                isFill = Regex.IsMatch(text, "\"rows\"\\s*:\\s*\"fill\"");
+                var price = Regex.Match(text, "\"kwhPrice\"\\s*:\\s*([0-9.]+)");
+                double n;
+                kwhPrice = price.Success && double.TryParse(price.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) ? n : (double?)null;
+            }
+            catch { }
         }
 
         static IntPtr Handle(Window w) { return new WindowInteropHelper(w).Handle; }
 
-        // --- Reading the sidebar, in its own thread: the app can take its time to answer ---
+        // --- Where the rows are. In its own thread: the app can take its time to answer ---
 
-        static readonly System.Windows.Automation.Condition Links = new OrCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+        static readonly System.Windows.Automation.Condition Links = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink);
+        static readonly System.Windows.Automation.Condition LinksAndTexts = new OrCondition(Links, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
 
-        class Reading { public Look Look = new Look(); public string Ask; public AutomationElement First, Last; }
+        // The title of a row, and how far from the edge it begins. By the whole text of the row.
+        class Title { public string Text; public double Left; }
+        readonly Dictionary<string, Title> titles = new Dictionary<string, Title>();
 
         void Watch()
         {
+            var strip = new Strip();
             IntPtr window = IntPtr.Zero;
             AutomationElement page = null, sidebar = null;
-            Reading still = null;   // what is shown now
-            Reading before = null;  // while the rows are moving: the reading before this one
-            int readAt = 0, pressedAt = Environment.TickCount - 60000;
+            int readAt = 0, badSince = 0; // since when there has been nothing to show the lights on, 0: all is well
+            // A single failed answer is not a reason to take the lights away.
+            Action<int> fail = delegate(int wait)
+            {
+                if (badSince == 0) badSince = Environment.TickCount | 1;
+                if (Environment.TickCount - badSince > 400) Show(null);
+                wakeWatch.WaitOne(look == null ? wait : 120);
+            };
             while (!isOver)
             {
-                int pause = 1000;
                 try
                 {
+                    if (isHidden) { wakeWatch.WaitOne(1000); continue; }
                     if (!Native.IsOnScreen(window)) { window = Native.FindClaude(); sidebar = null; }
-                    if (window == IntPtr.Zero || !Native.IsOnScreen(window)) { still = before = null; Show(null); Thread.Sleep(pause); continue; }
-                    if (sidebar == null)
+                    if (sidebar == null && Native.IsOnScreen(window))
                     {
                         // The first question only makes the app prepare the answers, so an empty one is normal.
                         page = AutomationElement.FromHandle(window);
                         sidebar = page.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, Sidebar));
-                        if (sidebar == null) { still = before = null; Show(null); Thread.Sleep(pause); continue; }
                     }
+                    if (sidebar == null) { fail(1000); continue; }
 
-                    // A click in the sidebar can open a menu, so for a moment it is watched more closely.
-                    bool isPointed = IsPointed(still ?? before);
-                    if (isPointed && Native.IsMouseDown()) pressedAt = Environment.TickCount;
+                    // Each question takes time from the app itself, so nothing is asked while the list moves.
+                    int still = Environment.TickCount - movedAt;
+                    if (still < 250) { wakeWatch.WaitOne(250 - still); continue; }
+
+                    // A click in the sidebar can open a menu or a group of chats, so for a moment it is watched more closely.
+                    var now = look;
                     bool isPressed = Environment.TickCount - pressedAt < 1500;
-                    if (still != null && !HasMoved(still))
-                    {
-                        pause = isPointed ? 40 : 120;
-                        if (Environment.TickCount - readAt < (isPressed ? 150 : 1000)) { Thread.Sleep(pause); continue; }
-                    }
-                    else if (still != null) { still = null; Show(null); } // the list is being scrolled: colors in the wrong place are worse than none
+                    bool isCalm = now != null && !glass.IsAway && !HasMoved(now);
+                    if (isCalm && Environment.TickCount - readAt < (isPressed ? 200 : 1200)) { wakeWatch.WaitOne(isPressed ? 60 : 120); continue; }
+                    if (now != null && !isCalm) { wokenAt = Environment.TickCount; wakeFollow.Set(); } // until the new places are known
 
-                    var now = Read(window, sidebar);
+                    var next = Read(window, sidebar);
                     readAt = Environment.TickCount;
-                    Tell(now.Ask);
-                    if (still == null && (before == null || !IsSame(before.Look, now.Look))) { before = now; pause = 40; } // not standing still yet
-                    else if (IsCovered(now) || (isPressed || still == null) && HasMenu(page, now)) { still = null; before = now; Show(null); pause = 200; }
-                    else
-                    {
-                        if (still == null || !IsSame(still.Look, now.Look)) Show(now.Look);
-                        still = now;
-                        before = null;
-                    }
-                }
-                catch (Exception) { sidebar = null; still = before = null; Show(null); } // the page has been rebuilt or the app was closed
-                Thread.Sleep(pause);
-            }
-        }
+                    if (next.Rows.Count == 0) { sidebar = null; fail(300); continue; } // the app has built the sidebar anew, this one is gone
+                    if (IsCovered(next)) { fail(200); continue; }
+                    if ((isPressed || now == null) && HasMenu(page, next)) { Show(null); wakeWatch.WaitOne(200); continue; }
+                    badSince = 0;
+                    Tell(next.Ask);
+                    if (isCalm && now.IsSame(next)) continue;
 
-        static bool IsPointed(Reading r)
-        {
-            Native.POINT p;
-            return r != null && Native.GetCursorPos(out p) && r.Look.View.Contains(p.X, p.Y);
+                    // Something is different. The app is late to tell about movement, so new places count only when they are
+                    // the same twice and the picture has not moved in between.
+                    float[] before = strip.Take(next);
+                    Thread.Sleep(170);
+                    if (Environment.TickCount - movedAt < 200) continue;
+                    var again = Read(window, sidebar);
+                    again.Outline = strip.Take(again);
+                    double match;
+                    if (!isHidden && next.IsSame(again) && Shift(before, again.Outline, 0, 60, out match) == 0) { Show(again); readAt = Environment.TickCount; }
+                }
+                catch (Exception) { sidebar = null; fail(500); } // the page has been rebuilt or the app was closed
+            }
         }
 
         // A cheap question: are the first and the last row where they were?
-        static bool HasMoved(Reading r)
+        static bool HasMoved(Look r)
         {
             Native.RECT frame;
-            if (!Native.GetWindowRect(r.Look.Window, out frame) || !frame.Equals(r.Look.Frame)) return true;
-            if (r.First == null) return false;
-            var rows = r.Look.Rows;
-            return r.First.Current.BoundingRectangle != rows[0].Place || r.Last.Current.BoundingRectangle != rows[rows.Count - 1].Place;
+            if (!Native.GetWindowRect(r.Window, out frame) || !frame.Equals(r.Frame)) return true;
+            return r.First != null && (r.First.Current.BoundingRectangle != r.FirstPlace || r.Last.Current.BoundingRectangle != r.LastPlace);
         }
 
-        static bool IsSame(Look a, Look b)
+        static AutomationElementCollection Ask(AutomationElement sidebar, System.Windows.Automation.Condition what, bool isDeep)
         {
-            if (a.View != b.View || !a.Frame.Equals(b.Frame) || a.Rows.Count != b.Rows.Count) return false;
-            for (int i = 0; i < a.Rows.Count; i++) if (a.Rows[i].Key != b.Rows[i].Key || a.Rows[i].Place != b.Rows[i].Place) return false;
-            return true;
-        }
-
-        static Reading Read(IntPtr window, AutomationElement sidebar)
-        {
-            var r = new Reading();
-            r.Look.Window = window;
-            Native.GetWindowRect(window, out r.Look.Frame);
-            r.Look.View = sidebar.Current.BoundingRectangle;
             var request = new CacheRequest();
+            if (isDeep) request.TreeFilter = Automation.RawViewCondition;
             request.Add(AutomationElement.NameProperty);
             request.Add(AutomationElement.ControlTypeProperty);
             request.Add(AutomationElement.BoundingRectangleProperty);
-            AutomationElementCollection all;
-            using (request.Activate()) all = sidebar.FindAll(TreeScope.Descendants, Links);
+            using (request.Activate()) return sidebar.FindAll(TreeScope.Descendants, what);
+        }
 
-            var names = new List<string>();
-            var titles = new List<string>();
-            var links = new List<AutomationElement>();
-            foreach (AutomationElement e in all)
+        Look Read(IntPtr window, AutomationElement sidebar)
+        {
+            var r = new Look { Window = window, View = sidebar.Current.BoundingRectangle };
+            Native.GetWindowRect(window, out r.Frame);
+            var links = Ask(sidebar, Links, false);
+            foreach (AutomationElement e in links) if (!titles.ContainsKey(e.Cached.Name ?? "")) { LearnTitles(sidebar); break; }
+
+            var question = new List<object>();
+            var count = new Dictionary<string, int>();
+            foreach (AutomationElement e in links)
             {
                 Rect place = e.Cached.BoundingRectangle;
-                if (e.Cached.ControlType == ControlType.Hyperlink) { links.Add(e); names.Add(e.Cached.Name ?? ""); titles.Add(null); }
-                else if (links.Count > 0 && !place.IsEmpty && links[links.Count - 1].Cached.BoundingRectangle.Contains(new Point(place.X + place.Width / 2, place.Y + place.Height / 2)))
-                {
-                    // Buttons follow the row they belong to.
-                    string title = TitleOf(names[names.Count - 1], e.Cached.Name ?? "");
-                    if (title != null && (titles[titles.Count - 1] ?? "").Length < title.Length) titles[titles.Count - 1] = title;
-                }
-            }
-            var ask = new List<object>();
-            var count = new Dictionary<string, int>();
-            for (int i = 0; i < links.Count; i++)
-            {
-                string name = titles[i] ?? names[i];
+                string name = e.Cached.Name ?? "";
+                Title title;
+                if (!titles.TryGetValue(name, out title)) title = new Title { Left = 15 };
                 int nth;
-                count.TryGetValue(name, out nth);
-                count[name] = nth + 1;
-                string key = nth + " " + name;
-                ask.Add(new Dictionary<string, object> { { "key", key }, { "name", name }, { "isTitle", titles[i] != null } });
-                Rect place = links[i].Cached.BoundingRectangle;
-                if (place.IsEmpty || !place.IntersectsWith(r.Look.View)) continue;
-                r.Look.Rows.Add(new Row { Key = key, Place = place });
-                r.First = r.First ?? links[i];
-                r.Last = links[i];
+                count.TryGetValue(title.Text ?? name, out nth);
+                count[title.Text ?? name] = nth + 1;
+                string key = nth + " " + (title.Text ?? name);
+                question.Add(new Dictionary<string, object> { { "key", key }, { "name", title.Text ?? name }, { "isTitle", title.Text != null } });
+                if (place.IsEmpty) continue;
+                r.Rows.Add(new Row { Key = key, Place = place, Text = place.X + title.Left });
+                if (!place.IntersectsWith(r.View)) continue;
+                if (r.First == null) { r.First = e; r.FirstPlace = place; }
+                r.Last = e;
+                r.LastPlace = place;
             }
-            r.Ask = new JavaScriptSerializer().Serialize(ask);
+            r.Ask = new JavaScriptSerializer().Serialize(question);
             return r;
         }
 
-        // The text of a row is the title, sometimes with a status after it. The buttons in the row are called something like
-        // "More options for" and the title. So, in any language, the title is the longest beginning of the one that the other ends with.
-        static string TitleOf(string text, string button)
+        // The first text inside a row is its title. A status can follow. The texts are deep in the page and take longer to
+        // get, so that is only done for rows that have not been seen yet.
+        void LearnTitles(AutomationElement sidebar)
         {
-            for (int n = text.Length; n > 0; n--)
+            if (titles.Count > 2000) titles.Clear();
+            AutomationElement row = null;
+            foreach (AutomationElement e in Ask(sidebar, LinksAndTexts, true))
             {
-                if (n < text.Length && text[n] != ' ') continue;
-                string title = text.Substring(0, n);
-                if (button.EndsWith(title, StringComparison.Ordinal) && (button.Length == n || button[button.Length - n - 1] == ' ')) return title;
+                Rect place = e.Cached.BoundingRectangle;
+                if (e.Cached.ControlType == ControlType.Hyperlink)
+                {
+                    row = e;
+                    titles[e.Cached.Name ?? ""] = new Title { Left = 15 };
+                    continue;
+                }
+                if (row == null) continue;
+                Rect around = row.Cached.BoundingRectangle;
+                string name = row.Cached.Name ?? "", words = e.Cached.Name;
+                if (place.IsEmpty || place.X < around.X || place.X > around.Right || place.Y < around.Y || place.Y > around.Bottom) { row = null; continue; }
+                if (string.IsNullOrWhiteSpace(words) || !name.StartsWith(words, StringComparison.Ordinal)) continue;
+                titles[name] = new Title { Text = words, Left = place.X - around.X };
+                row = null;
             }
-            return null;
         }
 
-        static bool HasMenu(AutomationElement page, Reading r)
+        static bool HasMenu(AutomationElement page, Look r)
         {
             var menu = page.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu));
-            return menu != null && menu.Current.BoundingRectangle.IntersectsWith(r.Look.View);
+            return menu != null && menu.Current.BoundingRectangle.IntersectsWith(r.View);
         }
 
-        // Something of the app itself, like a dialog, lies above the rows. Other programs do not matter: they cover the colors as well.
-        static bool IsCovered(Reading r)
+        // Something of the app itself, like a dialog, lies above the rows. Other programs do not matter: they cover the lights as well.
+        static bool IsCovered(Look r)
         {
-            var rows = r.Look.Rows;
-            if (rows.Count == 0) return false;
+            var seen = r.Rows.FindAll(x => x.Place.IntersectsWith(r.View));
+            if (seen.Count == 0) return false;
             int own;
-            Native.GetWindowThreadProcessId(r.Look.Window, out own);
-            foreach (int i in new[] { 0, rows.Count / 2, rows.Count - 1 })
+            Native.GetWindowThreadProcessId(r.Window, out own);
+            Rect place = Rect.Intersect(seen[seen.Count / 2].Place, r.View);
+            if (place.Height < 4) return false;
+            var found = AutomationElement.FromPoint(new Point(place.X + place.Width / 2, place.Y + place.Height / 2)).Current;
+            return found.ProcessId == own && found.BoundingRectangle.Width > r.View.Width + 40;
+        }
+
+        // --- Keeping up with the list while it moves, in its own thread ---
+
+        void Follow()
+        {
+            var strip = new Strip();
+            Look of = null;
+            float[] anchor = null;                      // the outline that later ones are compared with
+            int anchorAt = 0, misses = 0;
+            var path = new List<KeyValuePair<double, int>>(); // where the list was at the last looks: time in ms, pixels since the rows were read
+            while (!isOver)
             {
-                Rect place = Rect.Intersect(rows[i].Place, r.Look.View);
-                if (place.IsEmpty || place.Height < 4) continue;
-                var found = AutomationElement.FromPoint(new Point(place.X + place.Width / 2, place.Y + place.Height / 2)).Current;
-                Rect around = rows[i].Place;
-                around.Inflate(8, 8);
-                if (found.ProcessId == own && !around.Contains(found.BoundingRectangle)) return true;
+                try
+                {
+                    var now = look;
+                    if (now == null || now.Outline == null || !isPointed && Environment.TickCount - wokenAt > 700)
+                    {
+                        glass.Refresh();
+                        wakeFollow.WaitOne(glass.IsLively ? 25 : 400);
+                        continue;
+                    }
+                    if (now != of) { of = now; anchor = now.Outline; anchorAt = misses = 0; path.Clear(); }
+
+                    // The list is watched frame by frame while it moves. While it only could, a dozen looks a second are enough.
+                    if (Environment.TickCount - movedAt > 700 && Environment.TickCount - wokenAt > 700) wakeFollow.WaitOne(glass.IsLively ? 25 : 60);
+                    double time;
+                    float[] outline = strip.Take(now, out time);
+                    int last = path.Count > 0 ? path[path.Count - 1].Value : glass.Moved;
+                    double match;
+                    int shift = anchorAt + Shift(anchor, outline, last - anchorAt, 140, out match);
+                    if (match < 0.7) shift = anchorAt + Shift(anchor, outline, 0, outline.Length - 250, out match); // it has jumped
+                    if (match < 0.55)
+                    {
+                        // The list has been changed and not only moved. Reading the rows again will tell.
+                        path.Clear();
+                        movedAt = Environment.TickCount - 150;
+                        if (++misses == 12) { glass.Lose(now); wakeWatch.Set(); }
+                        continue;
+                    }
+                    misses = 0;
+                    if (shift != last) wokenAt = movedAt = Environment.TickCount;
+                    path.Add(new KeyValuePair<double, int>(time, shift));
+                    if (path.Count > 4) path.RemoveAt(0);
+                    if (Math.Abs(shift - anchorAt) > outline.Length / 2) { anchor = outline; anchorAt = shift; }
+                    glass.Move(now, shift, Ahead(path, Since.Elapsed.TotalMilliseconds - time + ToScreen));
+                }
+                catch (Exception) { Thread.Sleep(100); }
             }
-            return false;
+        }
+
+        const double ToScreen = 11; // milliseconds from drawing to the screen, measured
+
+        // How far the list will have moved by the time the new picture is on the screen.
+        static int Ahead(List<KeyValuePair<double, int>> path, double later)
+        {
+            int n = path.Count;
+            if (n < 2 || path[n - 1].Value == path[n - 2].Value) return 0;
+            var from = path[Math.Max(0, n - 3)];
+            double passed = path[n - 1].Key - from.Key;
+            return passed <= 0 || passed > 100 ? 0 : (int)Math.Max(-120, Math.Min(120, Math.Round((path[n - 1].Value - from.Value) / passed * later)));
+        }
+
+        // How far b is from a: the shift where the two outlines fit best. match: 1 is a perfect fit.
+        static int Shift(float[] a, float[] b, int near, int reach, out double match)
+        {
+            int best = 0, n = Math.Min(a.Length, b.Length);
+            match = 0;
+            double top = 0;
+            for (int d = near - reach; d <= near + reach; d++)
+            {
+                double ab = 0, aa = 0, bb = 0;
+                int from = Math.Max(0, -d), to = Math.Min(n, n - d);
+                if (to - from < 200) continue;
+                for (int y = from; y < to; y += 2)
+                {
+                    double u = a[y], v = b[y + d];
+                    ab += u * v; aa += u * u; bb += v * v;
+                }
+                if (aa == 0 || bb == 0) continue;
+                double fit = ab / Math.Sqrt(aa * bb), score = fit - Math.Abs(d - near) * 1e-5; // of equal ones the nearest
+                if (score > top) { top = score; match = fit; best = d; }
+            }
+            return best;
+        }
+
+        // The beginnings of the titles on the screen, as an outline: how much is going on in each line of pixels.
+        // Only changes from left to right count, so colors that lie evenly over the row do not disturb.
+        class Strip
+        {
+            public const int Wide = 64;
+            readonly IntPtr screen = Native.GetDC(IntPtr.Zero), memory;
+            IntPtr bitmap, bits;
+            int height;
+            int[] pixels;
+
+            public Strip() { memory = Native.CreateCompatibleDC(screen); }
+
+            public static int Left(Look r)
+            {
+                double left = double.MaxValue;
+                foreach (var row in r.Rows) left = Math.Min(left, row.Text);
+                return (int)left + 3;
+            }
+
+            public float[] Take(Look r) { double time; return Take(r, out time); }
+
+            // time: the moment the picture shows. Windows makes one wait for it, sometimes for 5 ms and sometimes for 20, and it
+            // shows the end of the wait. That has been measured: only with it the list moves evenly from picture to picture.
+            public float[] Take(Look r, out double time)
+            {
+                int high = (int)r.View.Height;
+                if (high != height)
+                {
+                    IntPtr old = bitmap;
+                    Native.SelectObject(memory, bitmap = Native.CreateBitmap(screen, Wide, high, out bits));
+                    if (old != IntPtr.Zero) Native.DeleteObject(old);
+                    height = high;
+                    pixels = new int[Wide * high];
+                }
+                double from = Since.Elapsed.TotalMilliseconds;
+                Native.BitBlt(memory, 0, 0, Wide, high, screen, Left(r), (int)r.View.Y, 0x00CC0020);
+                Native.GdiFlush();
+                time = from + (Since.Elapsed.TotalMilliseconds - from) * 0.9;
+                Marshal.Copy(bits, pixels, 0, pixels.Length);
+                return Outline(pixels, high);
+            }
+
+            public static float[] Outline(int[] pixels, int high)
+            {
+                var outline = new float[high];
+                for (int y = 0; y < high; y++)
+                {
+                    int sum = 0, at = y * Wide, before = pixels[at] >> 8 & 255;
+                    for (int x = 1; x < Wide; x++)
+                    {
+                        int here = pixels[at + x] >> 8 & 255;
+                        sum += Math.Abs(here - before);
+                        before = here;
+                    }
+                    outline[y] = sum;
+                }
+                return outline;
+            }
         }
 
         // --- What is in the chats: rows.mjs answers, in its own thread ---
@@ -293,6 +511,11 @@ partial class Panel
                 asked = rows;
                 if (ask != null) try { ask.WriteLine(rows); } catch { }
             }
+        }
+
+        void AskAbout(string key)
+        {
+            lock (gate) if (ask != null) try { ask.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "about", key } })); } catch { }
         }
 
         void Feed()
@@ -316,8 +539,8 @@ partial class Panel
                         string line;
                         while ((line = p.StandardOutput.ReadLine()) != null)
                         {
-                            var fresh = ReadChats(line);
-                            cover.Dispatcher.BeginInvoke((Action)delegate { chats = fresh; paint.Update(look, chats); });
+                            var given = Parse(line);
+                            dispatcher.BeginInvoke((Action)delegate { Learn(given); });
                         }
                     }
                 }
@@ -327,192 +550,471 @@ partial class Panel
             }
         }
 
-        static Dictionary<string, Chat> ReadChats(string json)
+        void Learn(Dictionary<string, object> given)
         {
-            var known = new Dictionary<string, Chat>();
-            foreach (var x in Parse(json))
+            if (given.ContainsKey("rows"))
             {
-                var c = Obj(x.Value);
-                known[x.Key] = new Chat { Title = Convert.ToString(Get(c, "title")), Tokens = NumOr(Get(c, "tokens"), 0), UsedAt = NumOr(Get(c, "usedAt"), 0), ColdAt = NumOr(Get(c, "coldAt"), 0), IsReady = Is(c, "isReady"), Cold = Num(Get(c, "cold")), Warm = Num(Get(c, "warm")) };
+                chats = new Dictionary<string, Chat>();
+                foreach (var x in Obj(Get(given, "rows")))
+                {
+                    var c = Obj(x.Value);
+                    chats[x.Key] = new Chat { Tokens = NumOr(Get(c, "tokens"), 0), UsedAt = NumOr(Get(c, "usedAt"), 0), ColdAt = NumOr(Get(c, "coldAt"), 0), Lives = NumOr(Get(c, "lives"), 3600e3), IsReady = Is(c, "isReady"), IsBusy = Is(c, "isBusy"), Cut = NumOr(Get(c, "cut"), 0), IsLimit = Is(c, "isLimit"), Cold = Num(Get(c, "cold")), Warm = Num(Get(c, "warm")) };
+                }
+                tipShown = "";
+                Paint(false);
             }
-            return known;
+            var about = Obj(Get(given, "about"));
+            if (about.Count == 0) return;
+            spent = new Spent { Key = Convert.ToString(Get(about, "key")), Requests = NumOr(Get(about, "requests"), 0), Messages = NumOr(Get(about, "messages"), 0), Tokens = NumOr(Get(about, "tokens"), 0), Cost = NumOr(Get(about, "cost"), 0), Kwh = NumOr(Get(about, "kwh"), 0) };
+            tipShown = "";
         }
 
-        // --- The windows ---
+        // --- Showing it ---
 
+        // Called from any thread. Comes back when it is done, so that the other threads see what is on the screen.
         void Show(Look next)
         {
-            cover.Dispatcher.BeginInvoke((Action)delegate
-            {
-                if (next == null && look == null) return;
-                bool isNew = look == null;
-                look = next;
-                if (next == null) { Hide(); return; }
-                paint.Update(look, chats);
-                Place();
-                if (isNew) paint.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(120)));
-            });
-        }
-
-        void Hide()
-        {
-            Native.ShowWindow(Handle(cover), 0);
-            Point(null, new Rect());
-        }
-
-        // Keeps the colors exactly on the sidebar and right above the app, so that whatever covers the app covers them too.
-        void Place()
-        {
-            IntPtr mine = Handle(cover), above = Native.GetWindow(look.Window, 3);
-            Native.RECT now;
-            Native.GetWindowRect(mine, out now);
-            var want = new Native.RECT { Left = (int)look.View.Left, Top = (int)look.View.Top, Right = (int)look.View.Right, Bottom = (int)look.View.Bottom };
-            if (above == mine && now.Equals(want) && Native.IsWindowVisible(mine)) return;
-            Native.SetWindowPos(mine, above == mine ? IntPtr.Zero : above, want.Left, want.Top, want.Right - want.Left, want.Bottom - want.Top, 0x10 | 0x40 | (above == mine ? 4 : 0));
+            if (!dispatcher.CheckAccess()) { if (next != null || look != null) dispatcher.Invoke((Action)delegate { Show(next); }); return; }
+            if (next != null && isHidden) return;
+            look = next;
+            if (next != null) { Paint(true); wakeFollow.Set(); return; }
+            glass.Hide();
+            PointAt(null, new Rect());
         }
 
         void Tick()
         {
-            if (look == null) return;
+            var now = look;
+            if (now == null) return;
             Native.RECT frame;
-            if (!Native.IsOnScreen(look.Window) || !Native.GetWindowRect(look.Window, out frame) || !frame.Equals(look.Frame)) { Hide(); return; } // the other thread will notice as well
-            Place();
-            long second = (long)(Clock() / 1000);
-            if (second != secondShown) { secondShown = second; paint.InvalidateVisual(); }
+            if (!Native.IsOnScreen(now.Window) || !Native.GetWindowRect(now.Window, out frame) || !frame.Equals(now.Frame)) { Show(null); wakeWatch.Set(); return; }
+            glass.StayAbove(now.Window);
+            ReadConfig();
+            Paint(false);
 
             Native.POINT p;
-            Row under = null;
-            if (Native.GetCursorPos(out p) && look.View.Contains(p.X, p.Y) && Native.GetAncestor(Native.WindowFromPoint(p), 2) == look.Window)
-                under = look.Rows.Find(r => r.Place.Contains(p.X, p.Y));
-            if (under == null || !chats.ContainsKey(under.Key)) { Point(null, new Rect()); return; }
-            if (pointed != under.Key) { Point(null, new Rect()); pointed = under.Key; pointedAt = DateTime.Now; }
-            else if (DateTime.Now - pointedAt > TimeSpan.FromMilliseconds(400)) Point(chats[under.Key], under.Place);
+            bool isInside = Native.GetCursorPos(out p) && now.View.Contains(p.X, p.Y) && Native.GetAncestor(Native.WindowFromPoint(p), 2) == now.Window;
+            if (isInside && Native.IsMouseDown()) { pressedAt = Environment.TickCount; wakeWatch.Set(); }
+            if (isInside != isPointed) { isPointed = isInside; wakeFollow.Set(); }
+            Row under = isInside ? now.Rows.Find(r => r.Place.Contains(p.X, p.Y - glass.Moved)) : null;
+            glass.SetPointed(under == null ? null : under.Key);
+            if (under == null || !chats.ContainsKey(under.Key) || Environment.TickCount - movedAt < 300) PointAt(null, new Rect());
+            else if (pointed != under.Key) { PointAt(null, new Rect()); pointed = under.Key; pointedAt = DateTime.Now; AskAbout(pointed); }
+            else if (DateTime.Now - pointedAt > TimeSpan.FromMilliseconds(350)) PointAt(under.Key, new Rect(under.Place.X, under.Place.Y + glass.Moved, under.Place.Width, under.Place.Height));
         }
 
-        // Shows the numbers under a row, or above it at the end of the screen. null: hides them.
-        void Point(Chat c, Rect row)
+        // Draws the rows whose chats have changed and gives all of them to the glass. isNew: the rows have just been read.
+        void Paint(bool isNew)
         {
-            IntPtr mine = Handle(tip);
-            if (c == null)
+            var now = look;
+            if (now == null) return;
+            double time = Clock(), scale = Native.GetDpiForWindow(now.Window) / 96.0;
+            int edge = (int)Math.Ceiling(4 * scale); // the square begins a little before the row
+            bool isChanged = isNew;
+            var shown = new List<Sprite>();
+            foreach (var row in now.Rows)
             {
-                pointed = null;
-                if (Native.IsWindowVisible(mine)) Native.ShowWindow(mine, 0);
-                return;
+                Chat c;
+                if (!chats.TryGetValue(row.Key, out c)) continue;
+                int wide = (int)row.Place.Width + edge, high = (int)row.Place.Height;
+                string state = isFill + " " + scale + " " + wide + "x" + high + " " + (row.Text - row.Place.X) + c.IsCold(time) + Math.Ceiling(c.Warmth(time) * 60) + c.IsBusy + (c.Cut > 0) + Math.Round(c.Tokens / Million * 300);
+                Sprite sprite;
+                if (!sprites.TryGetValue(row.Key, out sprite) || sprite.State != state)
+                {
+                    var visual = new DrawingVisual();
+                    using (var dc = visual.RenderOpen()) Draw(dc, new Rect(edge / scale, 0, row.Place.Width / scale, high / scale), (row.Text - row.Place.X + edge) / scale, c, time, isFill);
+                    var image = new RenderTargetBitmap(wide, high, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                    image.Render(visual);
+                    var pixels = new int[wide * high];
+                    image.CopyPixels(pixels, wide * 4, 0);
+                    isChanged = true;
+                    sprite = new Sprite { State = state, Pixels = pixels };
+                    if (sprites.Count > 1000) sprites.Clear();
+                    sprites[row.Key] = sprite;
+                }
+                shown.Add(new Sprite { Key = row.Key, Wide = wide, High = high, Pixels = sprite.Pixels, IsBusy = c.IsBusy, IsCut = c.Cut > 0, X = (int)(row.Place.X - now.View.X) - edge, Y = (int)(row.Place.Y - now.View.Y) });
             }
-            Explain(tipText, c, Clock());
-            tip.UpdateLayout();
-            Native.RECT size;
-            Native.GetWindowRect(mine, out size);
-            int height = size.Bottom - size.Top, top = (int)row.Bottom + 2;
-            if (top + height > look.Frame.Bottom - 16) top = (int)row.Top - height - 2; // a maximized window reaches a little beyond the screen
-            Native.SetWindowPos(mine, IntPtr.Zero, (int)row.Left + 6, top, 0, 0, 0x1 | 0x4 | 0x10 | 0x40);
+            if (isChanged || shown.Count != glass.Count) glass.Put(now, shown, scale, isNew);
         }
 
-        static Border TipBox(UIElement text, bool isLight)
+        // --- The see-through window ---
+
+        // The picture of one row. X, Y: from the corner of the window. State: what the picture depends on.
+        class Sprite { public string Key, State; public int X, Y, Wide, High; public int[] Pixels; public bool IsBusy, IsCut; }
+
+        // Windows gets each frame as a finished picture, put together from the pictures of the rows. That takes about a millisecond.
+        class Glass : Forms.NativeWindow
         {
-            return new Border
-            {
-                Child = text, Padding = new Thickness(12, 8, 12, 9), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
-                Background = new SolidColorBrush(isLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(38, 36, 34)),
-                BorderBrush = new SolidColorBrush(isLight ? Color.FromRgb(216, 212, 202) : Color.FromRgb(74, 70, 66)),
-                Tag = isLight
-            };
-        }
-
-        static void Explain(StackPanel box, Chat c, double now)
-        {
-            bool isLight = (bool)((Border)box.Parent).Tag, isLate = now >= c.ColdAt;
-            double? share = isLate && !c.IsReady ? c.Cold : c.Warm;
-            var lines = new List<string>
-            {
-                Count(c.Tokens) + T(" tokens, ", " токенов, ") + Whole(c.Tokens / Million * 100) + T(" of a million", " от миллиона"),
-                !isLate ? T("Warm until ", "Тёплый до ") + Time(Local(c.ColdAt)) : c.IsReady ? T("Claude has a summary ready, coming back is cheap", "Claude уже подготовил пересказ, вернуться дёшево") : T("Cooled down ", "Остыл ") + Ago(c.ColdAt)
-            };
-            if (share.HasValue && !(isLate && c.IsReady)) lines.Add(T("Next message: ", "Следующее сообщение: ") + Fine(share.Value) + T(" of the 5-hour limit", " лимита за 5 часов"));
-            box.Children.Clear();
-            foreach (string s in lines)
-                box.Children.Add(new TextBlock
-                {
-                    Text = s, FontFamily = new FontFamily("Segoe UI"), FontSize = 13, Margin = new Thickness(0, box.Children.Count > 0 ? 2 : 0, 0, 0),
-                    FontWeight = box.Children.Count == 0 ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232))
-                });
-        }
-
-        // --- Drawing ---
-
-        static readonly Color Green = Color.FromRgb(46, 168, 104), Yellow = Color.FromRgb(230, 178, 48), Red = Color.FromRgb(226, 72, 52);
-
-        class Paint : FrameworkElement
-        {
+            public bool IsLight;        // the theme: a white light would not be seen on a white sidebar
+            readonly object gate = new object();
+            readonly IntPtr screen = Native.GetDC(IntPtr.Zero), memory;
+            IntPtr bitmap, bits;
             Look look;
-            Dictionary<string, Chat> chats = new Dictionary<string, Chat>();
+            Rect placed;                // where the window is
+            int width, height, moved, lead, busy;
+            int[] frame;
+            float[] glow;               // how bright a lamp is around its middle
+            int glowSize, lampX;        // lampX: from the right edge of a row to the middle of its lamp
+            int[] mark;                 // the exclamation mark for a chat that stopped in the middle, in the same place
+            List<Sprite> rows = new List<Sprite>();
+            string pointed;
+            bool isShown, isLost;
+            double shownAt, brightness = -1;
+            byte alpha;                 // appears softly
 
-            public void Update(Look now, Dictionary<string, Chat> known) { look = now; chats = known; InvalidateVisual(); }
-
-            protected override void OnRender(DrawingContext dc)
+            public Glass()
             {
-                if (look == null) return;
-                double scale = VisualTreeHelper.GetDpi(this).DpiScaleX, now = Clock();
-                foreach (var row in look.Rows)
+                // See-through for the mouse, a tool window, never active.
+                CreateHandle(new Forms.CreateParams { Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x20 | 0x80 | 0x08000000, X = -32000, Y = -32000, Width = 1, Height = 1 });
+                memory = Native.CreateCompatibleDC(screen);
+            }
+
+            // How far the list has moved since its rows were read.
+            public int Moved { get { return moved; } }
+            public int Count { get { return rows.Count; } }
+            public bool IsAway { get { return moved != 0 || isLost || !isShown; } }
+            public bool IsLively { get { return isShown && (busy > 0 || alpha < 255); } } // blinking or appearing
+
+            // isNew: the rows have just been read, movement counts from here. Only for the thread of the window: Windows tells it about a new place.
+            public void Put(Look of, List<Sprite> sprites, double scale, bool isNew)
+            {
+                lock (gate)
                 {
-                    Chat c;
-                    if (chats.TryGetValue(row.Key, out c)) Draw(dc, new Rect((row.Place.X - look.View.X) / scale, (row.Place.Y - look.View.Y) / scale, row.Place.Width / scale, row.Place.Height / scale), c, now);
+                    if (width != (int)of.View.Width || height != (int)of.View.Height)
+                    {
+                        width = (int)of.View.Width;
+                        height = (int)of.View.Height;
+                        IntPtr old = bitmap;
+                        Native.SelectObject(memory, bitmap = Native.CreateBitmap(screen, width, height, out bits));
+                        if (old != IntPtr.Zero) Native.DeleteObject(old);
+                        frame = new int[width * height];
+                    }
+                    look = of;
+                    rows = sprites;
+                    busy = sprites.FindAll(s => s.IsBusy).Count;
+                    lampX = (int)(16 * scale);
+                    MakeGlow(scale);
+                    if (isNew)
+                    {
+                        moved = lead = 0;
+                        isLost = false;
+                        if (!isShown) shownAt = Since.Elapsed.TotalMilliseconds;
+                        isShown = true;
+                    }
+                    if (isShown) Present(true);
+                    StayAbove(of.Window);
+                }
+            }
+
+            // ahead: how much further the list will be when this gets to the screen.
+            public void Move(Look of, int to, int ahead)
+            {
+                lock (gate)
+                {
+                    if (of != look || !isShown) return;
+                    bool isChanged = to + ahead != moved + lead;
+                    moved = to;
+                    lead = ahead;
+                    Present(isChanged);
+                }
+            }
+
+            public void Refresh() { lock (gate) if (isShown) { bool isChanged = lead != 0; lead = 0; Present(isChanged); } }
+            public void SetPointed(string key) { if (key != pointed) lock (gate) { pointed = key; if (isShown) Present(true); } }
+            public void Lose(Look of) { lock (gate) if (of == look && isShown) { isLost = true; isShown = false; Present(true); } }
+            public void Hide() { lock (gate) if (isShown) { isShown = false; Present(true); } }
+
+            // Right above the app, so that whatever covers the app covers the lights too.
+            public void StayAbove(IntPtr app)
+            {
+                IntPtr above = Native.GetWindow(app, 3);
+                if (above == Handle && Native.IsWindowVisible(Handle)) return;
+                Native.SetWindowPos(Handle, above == Handle ? IntPtr.Zero : above, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40 | (above == Handle ? 4 : 0));
+            }
+
+            void Present(bool isChanged)
+            {
+                double now = Since.Elapsed.TotalMilliseconds, light = busy > 0 ? Blink(now) : 0;
+                byte next = (byte)Math.Max(1, Math.Min(255, (now - shownAt) / 120 * 255));
+                if (!isChanged && light == brightness && next == alpha) return;
+                brightness = light;
+                alpha = next;
+                Array.Clear(frame, 0, frame.Length);
+                if (isShown)
+                    foreach (var s in rows)
+                    {
+                        int y = s.Y + moved + lead, from = Math.Max(0, -s.X), wide = Math.Min(s.Wide, width - s.X) - from;
+                        if (y + s.High <= 0 || y >= height || wide <= 0) continue;
+                        for (int line = Math.Max(0, -y); line < Math.Min(s.High, height - y); line++) Array.Copy(s.Pixels, line * s.Wide + from, frame, (y + line) * width + s.X + from, wide);
+                        if (s.Key == pointed) continue; // under the mouse the app shows its menu button there
+                        if (s.IsBusy) Shine(s.X + s.Wide - lampX, y + s.High / 2, light);
+                        else if (s.IsCut) Stamp(s.X + s.Wide - lampX, y + s.High / 2);
+                    }
+                Marshal.Copy(frame, 0, bits, frame.Length);
+                var zero = new Native.POINT();
+                var blend = new Native.BLEND { Alpha = alpha, Format = 1 };
+                var size = new Native.POINT { X = width, Y = height }; // without the size Windows takes no new picture
+                if (placed == look.View) { Native.UpdateLayeredWindow(Handle, screen, IntPtr.Zero, ref size, memory, ref zero, 0, ref blend, 2); return; }
+                placed = look.View;
+                var at = new Native.POINT { X = (int)placed.X, Y = (int)placed.Y };
+                Native.UpdateLayeredWindow(Handle, screen, ref at, ref size, memory, ref zero, 0, ref blend, 2);
+            }
+
+            // Twice a second, with soft edges.
+            static double Blink(double now)
+            {
+                const double Period = 500, On = 270, Edge = 60;
+                double t = now % Period, level = t < Edge ? t / Edge : t < On ? 1 : t < On + Edge ? 1 - (t - On) / Edge : 0;
+                return Math.Round(level * 8) / 8;
+            }
+
+            // A white square with round corners and a glow around it.
+            void MakeGlow(double scale)
+            {
+                int half = (int)Math.Round(5.5 * scale), around = (int)Math.Round(5 * scale), size = (half + around) * 2 + 1;
+                if (glow != null && glowSize == size) return;
+                double corner = 2.5 * scale;
+                var made = new float[size * size];
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                    {
+                        double dx = Math.Max(0, Math.Abs(x - size / 2) - half + corner), dy = Math.Max(0, Math.Abs(y - size / 2) - half + corner);
+                        double far = Math.Sqrt(dx * dx + dy * dy) - corner; // from the edge, inside it is below zero
+                        made[y * size + x] = (float)(far <= 0 ? 1 : far < 1 ? 1 - far * 0.6 : 0.4 * Math.Pow(Math.Max(0, 1 - far / around), 2));
+                    }
+                glow = made;
+                glowSize = size;
+                var visual = new DrawingVisual();
+                using (var dc = visual.RenderOpen()) DrawMark(dc, size / 2 / scale + 0.5 / scale, size / 2 / scale + 0.5 / scale);
+                var image = new RenderTargetBitmap(size, size, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                image.Render(visual);
+                mark = new int[size * size];
+                image.CopyPixels(mark, size * 4, 0);
+            }
+
+            void Stamp(int middleX, int middleY)
+            {
+                for (int y = 0; y < glowSize; y++)
+                {
+                    int row = middleY - glowSize / 2 + y;
+                    if (row < 0 || row >= height) continue;
+                    for (int x = 0; x < glowSize; x++)
+                    {
+                        int column = middleX - glowSize / 2 + x;
+                        uint over = (uint)mark[y * glowSize + x], alpha = over >> 24, made = 0;
+                        if (alpha == 0 || column < 0 || column >= width) continue;
+                        uint under = (uint)frame[row * width + column];
+                        for (int k = 0; k < 32; k += 8) made |= Math.Min(255, (over >> k & 255) + (under >> k & 255) * (255 - alpha) / 255) << k;
+                        frame[row * width + column] = (int)made;
+                    }
+                }
+            }
+
+            void Shine(int middleX, int middleY, double light)
+            {
+                double level = 0.12 + 0.88 * light, color = IsLight ? 40 : 255; // never quite dark, so that it can be found
+                for (int y = 0; y < glowSize; y++)
+                {
+                    int row = middleY - glowSize / 2 + y;
+                    if (row < 0 || row >= height) continue;
+                    for (int x = 0; x < glowSize; x++)
+                    {
+                        int column = middleX - glowSize / 2 + x;
+                        double a = glow[y * glowSize + x] * level;
+                        if (a <= 0 || column < 0 || column >= width) continue;
+                        uint under = (uint)frame[row * width + column], made = 0;
+                        for (int k = 0; k < 32; k += 8) made |= (uint)Math.Min(255, a * (k == 24 ? 255 : color) + (under >> k & 255) * (1 - a)) << k;
+                        frame[row * width + column] = (int)made;
+                    }
                 }
             }
         }
 
-        static void Draw(DrawingContext dc, Rect row, Chat c, double now)
+        // --- Everything about the chat under the mouse ---
+
+        static Window TipWindow()
         {
-            const double Gap = 2, Corner = 8;
-            double half = (row.Width - Gap) / 2, fill = Math.Max(0.02, Math.Min(1, c.Tokens / Million)) * half, middle = row.X + half + Gap;
-            bool isCold = now >= c.ColdAt && !c.IsReady;
-            dc.PushClip(new RectangleGeometry(row, Corner, Corner));
-            dc.DrawRectangle(new SolidColorBrush(isCold ? Red : Green) { Opacity = 0.3 }, null, new Rect(row.X, row.Y, half, row.Height));
-            dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.14 }, null, new Rect(middle, row.Y, half, row.Height));
-            // The colors belong to the scale and not to the filled part: a small chat only gets to its green end.
-            var scale = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(middle, 0), EndPoint = new Point(middle + half, 0), Opacity = 0.42 };
-            scale.GradientStops.Add(new GradientStop(Green, 0));
-            scale.GradientStops.Add(new GradientStop(Yellow, 0.5));
-            scale.GradientStops.Add(new GradientStop(Red, 1));
-            dc.DrawRectangle(scale, null, new Rect(middle, row.Y, fill, row.Height));
+            var w = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Focusable = false, IsHitTestVisible = false, Topmost = true, Left = -32000, Top = -32000, SizeToContent = SizeToContent.WidthAndHeight };
+            w.SourceInitialized += delegate { Native.SetWindowLong(Handle(w), -20, Native.GetWindowLong(Handle(w), -20) | 0x20 | 0x80 | 0x08000000); };
+            return w;
+        }
+
+        // Shows it under a row, or above it at the end of the screen. null: hides it.
+        void PointAt(string key, Rect row)
+        {
+            IntPtr mine = Handle(tip);
+            Chat c;
+            if (key == null || !chats.TryGetValue(key, out c))
+            {
+                if (pointed != null) AskAbout(null);
+                pointed = null;
+                tipShown = "";
+                if (Native.IsWindowVisible(mine)) Native.ShowWindow(mine, 0);
+                return;
+            }
+            double now = Clock();
+            string state = key + row + Math.Floor(now / 5000) + c.IsCold(now);
+            if (state == tipShown) return;
+            tipShown = state;
+            tip.Content = Card(c, spent != null && spent.Key == key ? spent : null, now, kwhPrice, isLight);
+            tip.UpdateLayout();
+            Native.RECT size;
+            Native.GetWindowRect(mine, out size);
+            int height = size.Bottom - size.Top, top = (int)row.Bottom + 4;
+            if (top + height > look.Frame.Bottom - 16) top = (int)row.Top - height - 4; // a maximized window reaches a little beyond the screen
+            Native.SetWindowPos(mine, IntPtr.Zero, (int)row.Left + 8, top, 0, 0, 0x1 | 0x4 | 0x10 | 0x40);
+        }
+
+        static string Lasting(double ms)
+        {
+            int minutes = (int)Math.Ceiling(ms / 60e3);
+            return minutes < 60 ? minutes + T(" min", " мин") : minutes / 60 + T(" h", " ч") + (minutes % 60 > 0 ? " " + minutes % 60 + T(" min", " мин") : "");
+        }
+
+        static Border Card(Chat c, Spent s, double now, double? kwhPrice, bool isLight)
+        {
+            const double Wide = 300;
+            var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
+            var muted = new SolidColorBrush(isLight ? Color.FromRgb(106, 102, 94) : Color.FromRgb(172, 167, 157));
+            var track = new SolidColorBrush(isLight ? Color.FromRgb(230, 227, 219) : Color.FromRgb(61, 58, 55));
+            var box = new StackPanel { Width = Wide };
+            Func<string, bool, TextBlock> words = (text, isMain) => new TextBlock { Text = text, FontFamily = new FontFamily("Segoe UI"), FontSize = 13, Foreground = isMain ? ink : muted, FontWeight = isMain ? FontWeights.SemiBold : FontWeights.Normal };
+            Action<string, string, bool, double> line = delegate(string left, string right, bool isMain, double gap)
+            {
+                var row = new DockPanel { Margin = new Thickness(0, gap, 0, 0) };
+                var value = words(right, false);
+                if (isMain) value.Foreground = ink;
+                DockPanel.SetDock(value, Dock.Right);
+                row.Children.Add(value);
+                row.Children.Add(words(left, isMain));
+                box.Children.Add(row);
+            };
+            Action<double, Brush> bar = delegate(double part, Brush fill)
+            {
+                var row = new Grid { Height = 6, Margin = new Thickness(0, 5, 0, 0) };
+                row.Children.Add(new Border { Background = track, CornerRadius = new CornerRadius(3) });
+                if (part > 0) row.Children.Add(new Border { Background = fill, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = Math.Max(6, Wide * Math.Min(1, part)) });
+                box.Children.Add(row);
+            };
+
+            double remains = Math.Max(0, c.ColdAt - now), warmth = remains > 0 && c.Lives > 0 ? Math.Min(1, remains / c.Lives) : 0, share = c.Tokens / Million;
+            if (c.IsBusy) line(T("Working now", "Сейчас работает"), "", true, 0);
+            else if (c.Cut > 0) line(c.IsLimit ? T("Stopped at a limit", "Оборвался на лимите") : T("Stopped by an error", "Оборвался на ошибке"), Ago(c.Cut), true, 0);
+            line(remains > 0 ? T("Warm", "Тёплый") : T("Cooled down", "Остыл"), remains > 0 ? T("cools down in ", "остынет через ") + Lasting(remains) : Ago(c.ColdAt), true, box.Children.Count > 0 ? 9 : 0);
+            bar(remains > 0 ? warmth : 1, new SolidColorBrush(remains > 0 || c.IsReady ? Green : Red));
+            line(T("Context", "Контекст"), T(Count(c.Tokens) + " of 1M, ", Count(c.Tokens) + " из 1 млн, ") + Whole(share * 100), true, 11);
+            bar(share, Scale(0, Wide, 1));
+            double? next = c.IsCold(now) ? c.Cold : c.Warm;
+            if (remains <= 0 && c.IsReady) line(T("Next message", "Следующее сообщение"), T("cheap, a summary is ready", "дёшево, пересказ готов"), false, 9);
+            else if (next.HasValue) line(T("Next message", "Следующее сообщение"), Fine(next.Value) + T(" of the 5-hour limit", " лимита за 5 ч"), false, 9);
+
+            line(T("Spent in this chat", "Потрачено в чате"), s == null ? T("counting…", "считаю…") : Count(s.Tokens) + T(" tokens", " токенов"), true, 12);
+            line(T("At API prices", "По ценам API"), s == null ? "" : "≈ " + Money(s.Cost), false, 3);
+            line(T("Electricity", "Электричество"), s == null ? "" : "≈ " + Amount(s.Kwh) + T(" kWh", " кВт·ч") + (kwhPrice.HasValue ? T(", $" + Amount(s.Kwh * kwhPrice.Value), ", " + Amount(s.Kwh * kwhPrice.Value) + " ₽") : ""), false, 3);
+            line(T("Your messages", "Твоих сообщений"), s == null ? "" : Count(s.Messages), false, 3);
+            line(T("Requests to Claude", "Запросов к Claude"), s == null ? "" : Count(s.Requests), false, 3);
+            return new Border
+            {
+                Child = box, Padding = new Thickness(14, 10, 14, 12), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+                Background = new SolidColorBrush(isLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(38, 36, 34)),
+                BorderBrush = new SolidColorBrush(isLight ? Color.FromRgb(216, 212, 202) : Color.FromRgb(74, 70, 66))
+            };
+        }
+
+        // --- Drawing ---
+
+        static readonly Color Green = Color.FromRgb(52, 199, 110), Yellow = Color.FromRgb(240, 190, 50), Red = Color.FromRgb(240, 76, 56), Orange = Color.FromRgb(255, 140, 0);
+
+        // x, y: the middle.
+        static void DrawMark(DrawingContext dc, double x, double y)
+        {
+            dc.DrawRoundedRectangle(new SolidColorBrush(Orange), null, new Rect(x - 7.5, y - 7.5, 15, 15), 4, 4);
+            dc.DrawRoundedRectangle(Brushes.White, null, new Rect(x - 1.1, y - 4.6, 2.2, 5.6), 1, 1);
+            dc.DrawRoundedRectangle(Brushes.White, null, new Rect(x - 1.2, y + 2.4, 2.4, 2.4), 1.2, 1.2);
+        }
+
+        // From green to red between two places. The colors belong to the scale and not to the filled part: a small chat only gets to its green end.
+        static Brush Scale(double from, double to, double opacity)
+        {
+            var b = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(from, 0), EndPoint = new Point(to, 0), Opacity = opacity };
+            b.GradientStops.Add(new GradientStop(Green, 0));
+            b.GradientStops.Add(new GradientStop(Yellow, 0.5));
+            b.GradientStops.Add(new GradientStop(Red, 1));
+            return b;
+        }
+
+        // text: where the title begins.
+        static void Draw(DrawingContext dc, Rect row, double text, Chat c, double now, bool isFill)
+        {
+            const double Corner = 8;
+            // A warm chat is green as far as there is time left, a cold one is all red.
+            double part = Math.Max(0.02, Math.Min(1, c.Tokens / Million)), left = c.IsCold(now) ? 1 : Math.Max(0.12, c.Warmth(now));
+            Color heat = c.IsCold(now) ? Red : Green;
+            if (c.IsBusy) dc.DrawRoundedRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.2 }, null, row, Corner, Corner);
+            if (c.Cut > 0) dc.DrawRoundedRectangle(new SolidColorBrush(Orange) { Opacity = 0.3 }, new Pen(new SolidColorBrush(Orange) { Opacity = 0.75 }, 1), new Rect(row.X + 0.5, row.Y + 0.5, row.Width - 1, row.Height - 1), Corner, Corner);
+            if (isFill)
+            {
+                const double Gap = 2;
+                double half = (row.Width - Gap) / 2, middle = row.X + half + Gap;
+                dc.PushClip(new RectangleGeometry(row, Corner, Corner));
+                dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.14 }, null, new Rect(row.X, row.Y, half, row.Height));
+                dc.DrawRectangle(new SolidColorBrush(heat) { Opacity = 0.27 }, null, new Rect(row.X, row.Y, half * left, row.Height));
+                dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.14 }, null, new Rect(middle, row.Y, half, row.Height));
+                dc.DrawRectangle(Scale(middle, middle + half, 0.38), null, new Rect(middle, row.Y, part * half, row.Height));
+                dc.Pop();
+                return;
+            }
+            const double Side = 9, Thick = 3;
+            var square = new Rect(row.X - 3, row.Y + (row.Height - Side) / 2, Side, Side);
+            dc.PushClip(new RectangleGeometry(square, 2, 2));
+            dc.DrawRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.4 }, null, square);
+            dc.DrawRectangle(new SolidColorBrush(heat), null, new Rect(square.X, square.Bottom - Side * left, Side, Side * left));
             dc.Pop();
+            double wide = row.Right - 10 - text, y = row.Bottom - Thick - 2;
+            if (wide < 20) return;
+            dc.DrawRoundedRectangle(new SolidColorBrush(Colors.Gray) { Opacity = 0.3 }, null, new Rect(text, y, wide, Thick), Thick / 2, Thick / 2);
+            dc.DrawRoundedRectangle(Scale(text, text + wide, 1), null, new Rect(text, y, Math.Max(Thick, part * wide), Thick), Thick / 2, Thick / 2);
         }
 
         // A made-up sidebar for the README and for checking the looks without the app.
-        public static void TakeShot(string file, string theme)
+        public static void TakeShot(string file, string theme, bool isFill)
         {
             bool isLight = theme == "light" || theme == null && IsSystemLight();
             double now = Clock(), minute = 60e3;
+            var titles = new[] { "Refactor the billing module", "Fix flaky integration tests", "Migrate the data pipeline", "Landing page copy", "Write the API docs", "Explore the new codebase" };
             var list = new[]
             {
-                new Chat { Title = "Refactor the billing module", Tokens = 312e3, ColdAt = now + 56 * minute, Cold = 0.6, Warm = 0.02 },
-                new Chat { Title = "Fix flaky integration tests", Tokens = 542e3, ColdAt = now + 38 * minute, Cold = 1.0, Warm = 0.03 },
-                new Chat { Title = "Migrate the data pipeline", Tokens = 958e3, ColdAt = now + 13 * minute, Cold = 1.8, Warm = 0.05 },
-                new Chat { Title = "Landing page copy", Tokens = 722e3, ColdAt = now - 95 * minute, Cold = 1.4, Warm = 0.03 },
-                new Chat { Title = "Write the API docs", Tokens = 64e3, ColdAt = now - 200 * minute, Cold = 0.1, Warm = 0.01 },
-                new Chat { Title = "Explore the new codebase", Tokens = 415e3, ColdAt = now - 1500 * minute, Cold = 0.8, Warm = 0.02 }
+                new Chat { Tokens = 312e3, ColdAt = now + 56 * minute, Lives = 3600e3, IsBusy = true, Cold = 0.6, Warm = 0.02 },
+                new Chat { Tokens = 542e3, ColdAt = now + 37.5 * minute, Lives = 3600e3, Cold = 1.0, Warm = 0.03 },
+                new Chat { Tokens = 958e3, ColdAt = now + 13 * minute, Lives = 3600e3, IsBusy = true, Cold = 1.8, Warm = 0.05 },
+                new Chat { Tokens = 722e3, ColdAt = now - 95 * minute, Lives = 3600e3, Cold = 1.4, Warm = 0.03, Cut = now - 155 * minute, IsLimit = true },
+                new Chat { Tokens = 64e3, ColdAt = now - 200 * minute, Lives = 3600e3, Cold = 0.1, Warm = 0.01 },
+                new Chat { Tokens = 415e3, ColdAt = now - 1500 * minute, Lives = 3600e3, Cold = 0.8, Warm = 0.02 }
             };
-            const double Wide = 350, Tall = 34, Edge = 10, Scale = 2;
-            var box = new StackPanel();
-            var frame = TipBox(box, isLight);
-            Explain(box, list[3], now);
-            frame.Measure(new Size(400, 400));
-            frame.Arrange(new Rect(frame.DesiredSize));
-            double high = Edge * 2 + list.Length * Tall, all = Math.Max(high, Edge + 4 * Tall + frame.DesiredSize.Height + Edge);
+            const double Wide = 372, Tall = 34, Edge = 14, Zoom = 2;
+            var card = Card(list[1], new Spent { Requests = 1840, Messages = 96, Tokens = 612e6, Cost = 214, Kwh = 38 }, now, isRussian ? 5 : 0.17, isLight);
+            card.Measure(new Size(600, 600));
+            card.Arrange(new Rect(card.DesiredSize));
+            double under = card.DesiredSize.Height + 10, all = Edge * 2 + list.Length * Tall + under;
+            var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
             var v = new DrawingVisual();
             using (var dc = v.RenderOpen())
             {
                 dc.DrawRectangle(new SolidColorBrush(isLight ? Color.FromRgb(245, 244, 240) : Color.FromRgb(28, 27, 26)), null, new Rect(0, 0, Wide, all));
                 for (int i = 0; i < list.Length; i++)
                 {
-                    var row = new Rect(Edge, Edge + i * Tall, Wide - Edge * 2, Tall - 2);
-                    dc.DrawText(new FormattedText(list[i].Title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232)), Scale), new Point(row.X + 10, row.Y + 6));
-                    Draw(dc, row, list[i], now);
+                    var row = new Rect(Edge, Edge + i * Tall + (i > 1 ? under : 0), Wide - Edge * 2, Tall - 2);
+                    dc.DrawText(new FormattedText(titles[i], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, ink, Zoom), new Point(row.X + 11, row.Y + 5));
+                    Draw(dc, row, row.X + 11, list[i], now, isFill);
+                    if (list[i].Cut > 0) DrawMark(dc, row.Right - 16, row.Y + row.Height / 2);
+                    if (!list[i].IsBusy) continue;
+                    var lamp = isLight ? Color.FromRgb(40, 40, 40) : Colors.White;
+                    dc.DrawRoundedRectangle(new SolidColorBrush(lamp) { Opacity = 0.2 }, null, new Rect(row.Right - 25, row.Y + 7, 18, 18), 6, 6);
+                    dc.DrawRoundedRectangle(new SolidColorBrush(lamp), null, new Rect(row.Right - 21.5, row.Y + 10.5, 11, 11), 2.5, 2.5);
                 }
-                dc.DrawRectangle(new VisualBrush(frame) { Stretch = Stretch.None }, null, new Rect(new Point(Edge + 4, Edge + 4 * Tall), frame.DesiredSize));
+                dc.DrawRectangle(new VisualBrush(card) { Stretch = Stretch.None }, null, new Rect(new Point(Edge + 6, Edge + 2 * Tall + 3), card.DesiredSize));
             }
-            var image = new RenderTargetBitmap((int)(Wide * Scale), (int)(all * Scale), 96 * Scale, 96 * Scale, PixelFormats.Pbgra32);
+            var image = new RenderTargetBitmap((int)(Wide * Zoom), (int)(all * Zoom), 96 * Zoom, 96 * Zoom, PixelFormats.Pbgra32);
             image.Render(v);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(image));
@@ -528,6 +1030,10 @@ partial class Panel
         public struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BLEND { public byte Op, Flags, Alpha, Format; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFO { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, X, Y, Used, Important, Color; }
         delegate bool EnumProc(IntPtr window, IntPtr unused);
 
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc each, IntPtr unused);
@@ -541,14 +1047,31 @@ partial class Panel
         [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr window, int which, int value);
         [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr window, out int process);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int max);
+        [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, int which);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr window);
+        [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, ref POINT at, ref POINT size, IntPtr from, ref POINT corner, int key, ref BLEND blend, int flags);
+        [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, IntPtr at, ref POINT size, IntPtr from, ref POINT corner, int key, ref BLEND blend, int flags);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr what);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr what);
+        [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr to, int x, int y, int width, int height, IntPtr from, int fromX, int fromY, int how);
+        [DllImport("gdi32.dll")] public static extern bool GdiFlush();
+        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO info, int usage, out IntPtr bits, IntPtr section, int offset);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int id);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+
+        // A picture in memory, its lines from top to bottom.
+        public static IntPtr CreateBitmap(IntPtr dc, int width, int height, out IntPtr bits)
+        {
+            var info = new BITMAPINFO { Size = 40, Width = width, Height = -height, Planes = 1, Bits = 32 };
+            return CreateDIBSection(dc, ref info, 0, out bits, IntPtr.Zero, 0);
+        }
 
         // Not closed, not minimized and not on another virtual desktop.
         public static bool IsOnScreen(IntPtr window)
