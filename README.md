@@ -1,6 +1,6 @@
 # Claude Manager
 
-Pauses your Claude Code chats before you run out of usage, and shows how much this PC spends compared to your other devices. For Windows.
+Shows the state of your Claude Code chats right in the sidebar of the Claude app, pauses them before you run out of usage, and tells how much this PC spends compared to your other devices. For Windows.
 
 ![The Claude Manager window: chats that are warm and chats that have cooled down, three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
 
@@ -8,13 +8,13 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 
 ## What it does
 
+- **Shows the state of every chat in Claude itself.** Squares and lights in the sidebar say which chats are still warm, which are working or waiting for you, and which were cut off by a limit. See [below](#chats-in-the-sidebar).
 - **Pauses at a threshold you choose.** Set a percentage for the 5-hour limit, the weekly limit and the weekly Fable limit. When usage gets there, every chat waits before its next request and resumes by itself after the reset. Subagents wait too. The Fable threshold only stops chats that use Fable.
 - **Tells you why a chat is silent.** A paused chat shows the reason, the time it will resume, and a button to continue anyway.
 - **Shows speed and acceleration.** See how fast each limit is being spent, hour by hour for the 5-hour limit and day by day for the weekly ones, whether you are speeding up or slowing down, and when you will reach your threshold.
 - **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC.
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
-- **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
-- **Shows the state of every chat in Claude itself (an experiment, only in this branch).** See [below](#chats-in-the-sidebar).
+- **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost in dollars, euros, pounds or roubles. It starts with a usual price, and you can enter your own.
 - **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
@@ -22,12 +22,12 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 You need Windows 10 or 11, [Node.js](https://nodejs.org) 18 or newer, and Claude Code 2.1.288 or newer, in the desktop app or in a terminal, signed in with a Claude subscription.
 
 ```powershell
-git clone -b sidebar-colors https://github.com/fedor655/claude-manager
+git clone https://github.com/fedor655/claude-manager
 cd claude-manager
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-Then open **Claude Manager** from the desktop, set the thresholds and turn the pause on. It is off until you do.
+Then open **Claude Manager** from the desktop. Everything is off at first: tick **Show in Claude** to see your chats in the sidebar, and set the thresholds and turn the pause on if you want it.
 
 New chats use it right away. Chats that are already open are covered too, by a temporary hook that the installer adds to `~/.claude/settings.json`. At least one chat has to report the percentages, so open a new chat or type `/reload-plugins` in an open one. The window warns you if there is none.
 
@@ -72,7 +72,7 @@ It is an experiment, and there are limits:
 Claude Manager has two parts:
 
 - **A Claude Code mod** runs inside every chat. After each reply it saves the limit percentages that came with it, and before the next request it waits if a threshold is reached. The Fable percentage does not come with replies, so the mod asks the Claude desktop app for its usage summary. It also does this every ten minutes while your chats are idle, so that the charts show what other devices spend. No model is involved and no usage is spent.
-- **A window** shows the data and saves your settings. While it is open, a new answer shows up in it within a few seconds. The pause does not depend on it, so you can close it.
+- **A window** shows the data and saves your settings. While it is open, a new answer shows up in it within a few seconds. Maximize it on a big screen, and everything is larger and visible at once. The pause does not depend on it, so you can close it.
 
 Until version 2.6 the program was called Limit Pause. Its folder and the mod are still called `limit-pause`, so your settings and history stay where they are.
 

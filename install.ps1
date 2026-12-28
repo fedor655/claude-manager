@@ -73,6 +73,9 @@ $link.WorkingDirectory = $app
 $link.IconLocation = "$exe,0"
 $link.Description = 'Claude Code usage limits: pause chats and see what this PC spends'
 $link.Save()
+# Windows keeps showing the old icon until it is told that something has changed.
+Add-Type -Namespace LimitPause -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int what, int how, IntPtr one, IntPtr two);'
+[LimitPause.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 
 if ($wasShown) { Start-Process $exe -ArgumentList '--rows' }
 
