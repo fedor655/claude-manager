@@ -645,15 +645,17 @@ partial class Panel
     {
         const int Few = 4, Many = 25;
         var chats = Obj(Get(view, "chats"));
-        if (chats.Count == 0) return;
+        var note = Find<TextBlock>("BigChatsNote");
+        if (chats.Count == 0) { if (note.Text == "") note.Text = T("Counting…", "Считаю…"); return; }
         var warm = new List<Dictionary<string, object>>();
         var cold = new List<Dictionary<string, object>>();
         foreach (object o in List(Get(chats, "list"))) (Is(Obj(o), "isCold") ? cold : warm).Add(Obj(o));
         warm.Sort((a, b) => NumOr(Get(a, "coldAt"), 0).CompareTo(NumOr(Get(b, "coldAt"), 0)));
-        Find<Border>("BigChatsCard").Visibility = warm.Count + cold.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (warm.Count + cold.Count == 0) return;
+        // Without big chats the card still stays: the switch for the sidebar is on it.
+        bool isNone = warm.Count + cold.Count == 0;
+        Find<Grid>("BigChats").Visibility = isNone ? Visibility.Collapsed : Visibility.Visible;
         var start = Obj(Get(chats, "start"));
-        Find<TextBlock>("BigChatsNote").Text = T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
+        note.Text = isNone ? T("None has more than 100K tokens.", "Больше 100 тыс. токенов пока ни в одном.") : T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
             + (start.Count == 0 ? "" : T(" A new chat takes " + Price(start) + " plus explaining everything again.", " Новый чат: " + Price(start) + " плюс объяснения с нуля."));
         var more = Find<Button>("MoreChats");
         more.Visibility = Math.Max(warm.Count, cold.Count) > Few ? Visibility.Visible : Visibility.Collapsed;

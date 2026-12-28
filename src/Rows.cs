@@ -968,12 +968,15 @@ partial class Panel
             if (sign == Sign.Waiting) line(T("Waiting for you", "Ждёт тебя"), "", true, 0);
             if (sign == Sign.Unread) line(T("Has an unread answer", "Есть непрочитанный ответ"), "", true, 0);
             if (sign == Sign.Error) line(c.IsLimit ? T("Stopped at a limit", "Оборвался на лимите") : T("Stopped by an error", "Оборвался на ошибке"), Ago(c.Cut), true, 0);
-            line(remains > 0 ? T("Warm", "Тёплый") : T("Cooled down", "Остыл"), remains > 0 ? T("cools down in ", "остынет через ") + Lasting(remains) : Ago(c.ColdAt), true, box.Children.Count > 0 ? 9 : 0);
+            // Cold, but with a summary ready: it stays green, so the first words say why.
+            bool isSpare = remains <= 0 && c.IsReady;
+            line(isSpare ? T("Summary ready", "Пересказ готов") : remains > 0 ? T("Warm", "Тёплый") : T("Cooled down", "Остыл"),
+                isSpare ? T("cooled ", "остыл ") + Ago(c.ColdAt) : remains > 0 ? T("cools down in ", "остынет через ") + Lasting(remains) : Ago(c.ColdAt), true, box.Children.Count > 0 ? 9 : 0);
             bar(remains > 0 ? warmth : 1, new SolidColorBrush(remains > 0 || c.IsReady ? Green : Red), new SolidColorBrush(Green) { Opacity = Drained });
             line(T("Context", "Контекст"), T(Count(c.Tokens) + " of 1M, ", Count(c.Tokens) + " из 1 млн, ") + Whole(share * 100), true, 11);
             bar(share, Scale(0, wide, 1), track);
             double? next = c.IsCold(now) ? c.Cold : c.Warm;
-            if (remains <= 0 && c.IsReady) line(T("Next answer", "Цена ответа"), T("cheap, a summary is ready", "низкая, пересказ готов"), false, 9);
+            if (isSpare) line(T("Next answer", "Цена ответа"), T("cheap", "низкая"), false, 9);
             else if (next.HasValue) line(T("Next answer", "Цена ответа"), Fine(next.Value) + T(" of the 5 h limit", " лимита за 5 ч"), false, 9);
 
             line(T("Spent in this chat", "Потрачено в чате"), s == null ? T("counting…", "считаю…") : Count(s.Tokens) + T(" tokens", " токенов"), true, 12);

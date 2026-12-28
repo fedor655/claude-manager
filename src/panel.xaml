@@ -117,10 +117,10 @@
         <StackPanel x:Name="Waiting"/>
       </Border>
 
-      <Border x:Name="BigChatsCard" Style="{StaticResource Card}" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}">
         <StackPanel>
           <DockPanel Margin="0,-4,-10,0">
-            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4"/>
+            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4" Visibility="Collapsed"/>
             <StackPanel x:Name="RowsLook" DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
               <RadioButton x:Name="RowsLights" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsLights}" IsChecked="True"/>
               <RadioButton x:Name="RowsFill" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsFill}"/>
