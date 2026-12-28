@@ -1,38 +1,28 @@
-# Draws the app icon: a list of chats with a green, a yellow and a red light. Only needed when the icon changes.
+# Draws the app icon: white rays on clay, put together as a gauge. Only needed when the icon changes.
 param([string]$To = (Join-Path $PSScriptRoot 'icon.ico'))
 Add-Type -AssemblyName System.Drawing
-# Side of the icon and of a light, gap between the rows, thickness of a line. Each size has a pixel grid of its own, so that the small ones stay sharp.
-$sizes = @(16, 3, 1, 1), @(20, 4, 1, 2), @(24, 4, 3, 2), @(32, 6, 3, 4), @(40, 7, 5, 5), @(48, 9, 5, 5), @(64, 12, 7, 6), @(256, 46, 26, 26)
-$lights = '#26B05C', '#F0AC1E', '#E8422E'
-$long = 1.0, 0.7, 0.87 # how long the lines are
-$paper = '#FCF9F3', '#E8E2D7'; $edge = '#C4BCAD'; $ink = '#5C5750'
-
-function New-Color([string]$hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
-function Add-Box($g, $brush, [float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
-    if ($r -lt 0.6) { $g.FillRectangle($brush, $x, $y, $w, $h); return }
-    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = 2 * $r
-    $p.AddArc($x, $y, $d, $d, 180, 90); $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90); $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90); $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
-    $p.CloseFigure()
-    $g.FillPath($brush, $p)
-}
+# Side of the icon, number of rays, how many of them are pale, the point where they meet (x is the middle), where they begin and end, and how thick they are.
+$sizes = @(16, 5, 1, 11, 3, 5.6, 2), @(20, 5, 1, 14, 3.6, 7.2, 2), @(24, 5, 1, 17, 4.2, 8.6, 2.6), @(32, 7, 2, 22.4, 5.4, 11, 2.6), @(40, 7, 2, 28, 6.8, 13.8, 3.2),
+    @(48, 7, 2, 33.6, 8.2, 16.6, 3.9), @(64, 7, 2, 44.8, 10.9, 22, 5.2), @(256, 7, 2, 179, 43.5, 88, 21)
+$clay = '#DE7D5E', '#C6613F'
 
 $frames = foreach ($z in $sizes) {
-    $s, $side, $gap, $thick = $z
+    $s, $rays, $pale, $y, $from, $to2, $thick = $z
     $b = New-Object System.Drawing.Bitmap $s, $s
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.SmoothingMode = 'AntiAlias'
     $g.PixelOffsetMode = 'Half' # whole numbers are the edges of pixels
+    $d = [float](2 * 0.225 * $s); $e = $s - $d
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $p.AddArc(0, 0, $d, $d, 180, 90); $p.AddArc($e, 0, $d, $d, 270, 90); $p.AddArc($e, $e, $d, $d, 0, 90); $p.AddArc(0, $e, $d, $d, 90, 90); $p.CloseFigure()
     $whole = New-Object System.Drawing.RectangleF 0, -1, $s, ($s + 2)
-    $rim = [Math]::Max(1, [Math]::Round($s / 64)); $inside = $s - 2 * $rim
-    Add-Box $g (New-Object System.Drawing.SolidBrush (New-Color $edge)) 0 0 $s $s ($s * 0.22)
-    Add-Box $g (New-Object System.Drawing.Drawing2D.LinearGradientBrush $whole, (New-Color $paper[0]), (New-Color $paper[1]), 90) $rim $rim $inside $inside ($s * 0.22 - $rim)
-    $x = [Math]::Max(2, [Math]::Round($s * 0.18)); $start = $x + $side + [Math]::Max(2, [Math]::Round($s * 0.1))
-    $y = [Math]::Ceiling(($s - 3 * $side - 2 * $gap) / 2)
-    for ($i = 0; $i -lt 3; $i++) {
-        Add-Box $g (New-Object System.Drawing.SolidBrush (New-Color $lights[$i])) $x $y $side $side $(if ($side -ge 6) { $side * 0.22 } else { 0 })
-        Add-Box $g (New-Object System.Drawing.SolidBrush (New-Color $ink)) $start ($y + ($side - $thick) / 2) ([Math]::Round(($s - $x - $start) * $long[$i])) $thick ($thick * 0.3)
-        $y += $side + $gap
+    $g.FillPath((New-Object System.Drawing.Drawing2D.LinearGradientBrush $whole, ([System.Drawing.ColorTranslator]::FromHtml($clay[0])), ([System.Drawing.ColorTranslator]::FromHtml($clay[1])), 90), $p)
+    for ($i = 0; $i -lt $rays; $i++) {
+        $angle = [Math]::PI * (1 - $i / ($rays - 1)); $cos = [Math]::Cos($angle); $sin = [Math]::Sin($angle)
+        $alpha = if ($i -ge $rays - $pale) { 115 } else { 255 }
+        $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb($alpha, 255, 255, 255)), $thick
+        $pen.StartCap = $pen.EndCap = 'Round'
+        $g.DrawLine($pen, [float]($s / 2 + $cos * $from), [float]($y - $sin * $from), [float]($s / 2 + $cos * $to2), [float]($y - $sin * $to2))
     }
     $g.Dispose()
     $m = New-Object IO.MemoryStream

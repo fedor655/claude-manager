@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="88" alt="">
+
 # Claude Manager
 
 Shows the state of your Claude Code chats right in the sidebar of the Claude app, pauses them before you run out of usage, and tells how much this PC spends compared to your other devices. For Windows.
@@ -133,4 +135,4 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 
 ## License
 
-[MIT](LICENSE). This is an unofficial tool. It is not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic.
+[MIT](LICENSE). This is an unofficial tool, made to feel at home next to the Claude app. It is not affiliated with or endorsed by Anthropic. Claude is a trademark of Anthropic.

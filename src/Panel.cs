@@ -255,9 +255,10 @@ partial class Panel
     void ApplyTheme(string theme)
     {
         bool light = theme == "light" || theme == null && IsSystemLight();
+        // The grays, the clay and the blue of the Claude desktop app, so that the two look like one family.
         var colors = light
-            ? new[] { "Bg", "#F5F4F0", "Card", "#FFFFFF", "Ink", "#23211E", "Muted", "#6A665E", "Track", "#E6E3DB", "Mine", "#C65D3B", "Other", "#8F9BA8", "Change", "#7A5CC0", "Good", "#2E7D5B", "Dot", "#FFFFFF", "Warm", "#FBE9C8", "Hover", "#F1EFE9", "Line", "#D8D4CA", "Alert", "#A04A00" }
-            : new[] { "Bg", "#1C1B1A", "Card", "#282624", "Ink", "#F1EEE8", "Muted", "#ACA79D", "Track", "#3D3A37", "Mine", "#E07B57", "Other", "#7F8C9A", "Change", "#A98BE0", "Good", "#3F9A72", "Dot", "#FFFFFF", "Warm", "#4A3A1C", "Hover", "#322F2D", "Line", "#4A4642", "Alert", "#F0B454" };
+            ? new[] { "Bg", "#F9F9F9", "Card", "#FFFFFF", "Edge", "#E6E6E6", "Ink", "#191919", "Muted", "#6B6B6B", "Track", "#E9E9E9", "Hover", "#F3F3F3", "Line", "#C2C2C2", "Mine", "#D97757", "Other", "#A4A4A4", "Change", "#338CED", "On", "#257DE0", "Off", "#C2C2C2", "Warm", "#FEF6E3", "Alert", "#895902", "Fresh", "#0AAC23", "Stale", "#DC3C3D" }
+            : new[] { "Bg", "#191919", "Card", "#202020", "Edge", "#303030", "Ink", "#EFEFEF", "Muted", "#A4A4A4", "Track", "#363636", "Hover", "#2B2B2B", "Line", "#515151", "Mine", "#D97757", "Other", "#797979", "Change", "#519CED", "On", "#257DE0", "Off", "#515151", "Warm", "#3A321F", "Alert", "#FBB315", "Fresh", "#33B93B", "Stale", "#EB6263" };
         for (int i = 0; i < colors.Length; i += 2)
         {
             var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i + 1]));
@@ -267,7 +268,8 @@ partial class Panel
         window.SourceInitialized += delegate
         {
             int dark = light ? 0 : 1;
-            try { DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref dark, 4); } catch { }
+            int bar = light ? 0xF9F9F9 : 0x191919; // the title bar has the color of the page. Windows 10 does not know that and keeps its own
+            try { DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref dark, 4); DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 35, ref bar, 4); } catch { }
         };
     }
 
@@ -700,7 +702,7 @@ partial class Panel
         Put(box, t, 0, y - 8);
     }
 
-    static TextBlock Heading(string text) { return new TextBlock { Text = text, FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }; }
+    static TextBlock Heading(string text) { return new TextBlock { Text = text, FontSize = 15, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }; }
 
     // The card that stands out: the pause cannot work, or it holds some chats right now.
     void ShowWaiting(bool isBlind)
@@ -782,7 +784,7 @@ partial class Panel
             var column = new StackPanel { Margin = isBeside ? new Thickness(0, isLeft ? 0 : 14, 0, 0) : new Thickness(isLeft ? 0 : 18, 0, isLeft ? 18 : 0, 0) };
             var name = new TextBlock { Margin = new Thickness(0, 0, 0, 3), FontWeight = FontWeights.SemiBold };
             var mark = new Run("■  ");
-            mark.SetResourceReference(TextElement.ForegroundProperty, isLeft ? "Alert" : "Other");
+            mark.SetResourceReference(TextElement.ForegroundProperty, isLeft ? "Fresh" : "Stale"); // like the squares in the sidebar
             name.Inlines.Add(mark);
             name.Inlines.Add(new Run((isLeft ? T("Still warm: ", "Ещё тёплые: ") : T("Cooled down: ", "Остыли: ")) + part.Count));
             column.Children.Add(name);

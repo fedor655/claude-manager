@@ -942,11 +942,11 @@ partial class Panel
         static Border Card(Chat c, Sign sign, Spent s, double now, double? kwhPrice, Currency currency, bool isLight, double wide)
         {
             wide -= 2 * 12 + 2; // the padding and the frame
-            var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
-            var muted = new SolidColorBrush(isLight ? Color.FromRgb(106, 102, 94) : Color.FromRgb(172, 167, 157));
-            var track = new SolidColorBrush(isLight ? Color.FromRgb(230, 227, 219) : Color.FromRgb(61, 58, 55));
+            var ink = new SolidColorBrush(isLight ? Color.FromRgb(25, 25, 25) : Color.FromRgb(239, 239, 239));
+            var muted = new SolidColorBrush(isLight ? Color.FromRgb(107, 107, 107) : Color.FromRgb(164, 164, 164));
+            var track = new SolidColorBrush(isLight ? Color.FromRgb(233, 233, 233) : Color.FromRgb(68, 68, 68));
             var box = new StackPanel { Width = wide };
-            Func<string, bool, TextBlock> words = (text, isMain) => new TextBlock { Text = text, FontFamily = new FontFamily("Segoe UI"), FontSize = 13, Foreground = isMain ? ink : muted, FontWeight = isMain ? FontWeights.SemiBold : FontWeights.Normal };
+            Func<string, bool, TextBlock> words = (text, isMain) => new TextBlock { Text = text, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 13, Foreground = isMain ? ink : muted, FontWeight = isMain ? FontWeights.SemiBold : FontWeights.Normal };
             Action<string, string, bool, double> line = delegate(string left, string right, bool isMain, double gap)
             {
                 var row = new DockPanel { Margin = new Thickness(0, gap, 0, 0) };
@@ -989,8 +989,8 @@ partial class Panel
             return new Border
             {
                 Child = box, Padding = new Thickness(12, 9, 12, 11), CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
-                Background = new SolidColorBrush(isLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(38, 36, 34)),
-                BorderBrush = new SolidColorBrush(isLight ? Color.FromRgb(216, 212, 202) : Color.FromRgb(74, 70, 66))
+                Background = new SolidColorBrush(isLight ? Color.FromRgb(255, 255, 255) : Color.FromRgb(44, 44, 44)),
+                BorderBrush = new SolidColorBrush(isLight ? Color.FromRgb(224, 224, 224) : Color.FromRgb(68, 68, 68))
             };
         }
 
@@ -1081,15 +1081,15 @@ partial class Panel
             card.Measure(new Size(600, 600));
             card.Arrange(new Rect(card.DesiredSize));
             double under = card.DesiredSize.Height + 10, all = Edge * 2 + list.Length * Tall + under;
-            var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
+            var ink = new SolidColorBrush(isLight ? Color.FromRgb(25, 25, 25) : Color.FromRgb(239, 239, 239));
             var v = new DrawingVisual();
             using (var dc = v.RenderOpen())
             {
-                dc.DrawRectangle(new SolidColorBrush(isLight ? Color.FromRgb(245, 244, 240) : Color.FromRgb(28, 27, 26)), null, new Rect(0, 0, Wide, all));
+                dc.DrawRectangle(new SolidColorBrush(isLight ? Color.FromRgb(250, 250, 250) : Color.FromRgb(31, 31, 31)), null, new Rect(0, 0, Wide, all));
                 for (int i = 0; i < list.Length; i++)
                 {
                     var row = new Rect(Edge, Edge + i * Tall + (i > 1 ? under : 0), Wide - Edge * 2, Tall - 2);
-                    dc.DrawText(new FormattedText(titles[i], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, ink, Zoom), new Point(row.X + 11, row.Y + 5));
+                    dc.DrawText(new FormattedText(titles[i], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI Variable Text, Segoe UI"), 14, ink, Zoom), new Point(row.X + 11, row.Y + 5));
                     Draw(dc, row, row.X + 11, list[i], signs[i], now, isFill);
                     if (signs[i] == Sign.Error) DrawMark(dc, row.Right - 16, row.Y + row.Height / 2);
                     if (signs[i] == Sign.Error || signs[i] == Sign.None) continue;
