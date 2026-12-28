@@ -308,10 +308,12 @@ partial class Panel
         IntPtr me = new WindowInteropHelper(window).Handle;
         if (me == IntPtr.Zero || isShot || isSized || window.WindowState != WindowState.Normal) return;
         Native.RECT place, work = Native.WorkArea(me);
-        double around = window.ActualHeight - Find<ScrollViewer>("Scroll").ActualHeight, most = (work.Bottom - work.Top) * 96.0 / Native.GetDpiForWindow(me);
+        if (!Native.GetWindowRect(me, out place)) return;
+        // At the start it may move up to have the whole height of the screen, later it only grows down to the edge.
+        double around = window.ActualHeight - Find<ScrollViewer>("Scroll").ActualHeight, most = (work.Bottom - (isSettled ? place.Top : work.Top)) * 96.0 / Native.GetDpiForWindow(me);
+        if (isSettled) most = Math.Max(most, window.ActualHeight);
         double tall = Math.Max(window.MinHeight, Math.Min(Find<Grid>("Page").DesiredSize.Height + around, most));
         if (Math.Abs(tall - window.ActualHeight) > 1) window.Height = given.Height = tall;
-        // It opens in the middle of the screen and grows downwards.
         if (!isSettled && Native.GetWindowRect(me, out place) && place.Bottom > work.Bottom)
             Native.SetWindowPos(me, IntPtr.Zero, place.Left, Math.Max(work.Top, work.Bottom - (place.Bottom - place.Top)), 0, 0, 0x1 | 0x4 | 0x10);
     }
