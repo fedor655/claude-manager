@@ -57,11 +57,15 @@ export function readEnd(file, size) {
   } finally { fs.closeSync(fd) }
 }
 
-// When a chat cools down. An open chat with the mod knows that better than its transcript, if its report is fresh.
+// When a chat cools down. An open chat with the mod knows that better than its transcript, but it reports only once a
+// minute: a report from before the last request does not know that the chat is warm again.
 // isReady: Claude Code has already prepared a summary for the next message, so coming back is cheap even when it is cold.
 export function cooling(last, report, now) {
-  const isFresh = Boolean(report) && now - report.time < 3 * MINUTE
-  return { coldAt: isFresh && n(report.expiresAt) ? Math.max(report.expiresAt, last.t) : last.t + last.ttl, isReady: isFresh && report.hasSummary === true }
+  const isKnown = Boolean(report) && now - report.time < 3 * MINUTE && report.time >= last.t
+  const expiresAt = isKnown ? n(report.expiresAt) : 0
+  // Just compacted and not answered yet: the summary is used up, and the report still speaks of the chat as it was before.
+  if (last.model === null) return { coldAt: Math.max(expiresAt, last.t + last.ttl), isReady: false }
+  return { coldAt: expiresAt ? Math.max(expiresAt, last.t) : last.t + last.ttl, isReady: isKnown && report.hasSummary === true }
 }
 
 // Big chats of the last days, the latest first. reports: what open chats with the mod say about themselves, by chat id.

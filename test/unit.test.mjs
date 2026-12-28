@@ -503,6 +503,19 @@ test('an open chat knows its cache better than the transcript', () => {
   assert.equal(read({ time: T - 1000, hasSummary: true }).length, 0, 'a prepared summary makes coming back cheap')
   assert.equal(read({ time: T - 1000 }).length, 1)
 })
+test('a chat is warm again as soon as somebody came back to it', () => {
+  const minute = 60e3, transcripts = chatFolder({ [CHAT + '.jsonl']: answer(T, 300000) }), last = C.lastRequest([answer(T, 300000)])
+  // The report was made before the answer: the chat was cold then.
+  const before = { time: T - 30e3, expiresAt: T - 3 * H, hasSummary: true }
+  assert.deepEqual(C.cooling(last, before, T + 1000), { coldAt: T + H, isReady: false })
+  assert.equal(C.readChats({ transcripts, reports: { [CHAT]: before }, titles: {}, now: T + 1000 })[0]?.isCold, false)
+  // The next one knows the exact time, also after an answer that took longer than the cache lives.
+  assert.equal(C.cooling(last, { time: T + 30e3, expiresAt: T + H - 20e3 }, T + minute).coldAt, T + H - 20e3)
+  assert.equal(C.cooling(last, { time: T + 30e3, expiresAt: T - 5000 }, T + minute).coldAt, T)
+  // Claude Code has put its summary in place of a cold chat and works on the answer: reports still speak of the old cache.
+  const summary = C.lastRequest([answer(T - 3 * H, 450000), compacted(T, 23000)])
+  assert.deepEqual(C.cooling(summary, { time: T + 30e3, expiresAt: T - 2 * H, hasSummary: true }, T + minute), { coldAt: T + H, isReady: false })
+})
 test('coming back to a cold chat costs much more than to a warm one', () => {
   const chat = { model: 'claude-opus-5-6', tokens: 500000, isShort: false }
   const cold = C.priceOf({ ...chat, isCold: true }, null, T), warm = C.priceOf({ ...chat, isCold: false }, null, T)
