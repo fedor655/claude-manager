@@ -82,7 +82,9 @@ partial class Panel
     string picked, pickedName;  // the chosen column: "day:start", "week:start" or "pace:limit"
     double pickedAt;            // the middle of a chosen column of the speed charts, which move with time
     Dictionary<string, object> pickedStats;
-    bool isBeside, isSettled;   // the cards stand to the right of the chats; the window has grown to its content
+    bool isBeside, isSettled;   // the cards stand to the right of the chats; the first data has been shown
+    Size given;                 // the size that the window has given itself
+    bool isSized;               // it has another one, so somebody has sized it
     Currency currency = Currencies[0];
     readonly Dictionary<string, object> prices = new Dictionary<string, object>(); // of a kilowatt-hour as they were entered, by currency
 
@@ -133,10 +135,11 @@ partial class Panel
         foreach (string name in new[] { "RowsLights", "RowsFill" }) Find<RadioButton>(name).Checked += delegate { if (!isLoading) Save(); }; // the lights notice by themselves
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
-        Find<ScrollViewer>("Scroll").MaxHeight = SystemParameters.WorkArea.Height - 40; // until it is known which screen it is on
+        given = new Size(window.Width, window.Height = Math.Min(1110, SystemParameters.WorkArea.Height));
+        window.SizeChanged += delegate { if (window.WindowState == WindowState.Normal && (Math.Abs(window.ActualWidth - given.Width) > 2 || Math.Abs(window.ActualHeight - given.Height) > 2)) isSized = true; };
+        window.StateChanged += delegate { Grow(); };
         Find<ScrollViewer>("Scroll").SizeChanged += delegate { Fit(); };
-        window.SizeChanged += delegate { Stay(); };
-        window.StateChanged += delegate { Stay(); };
+        Find<Grid>("Page").SizeChanged += delegate { Grow(); };
         ShowState();
     }
 
@@ -297,15 +300,16 @@ partial class Panel
         Find<StackPanel>("RowsBar").Margin = new Thickness(0, isBeside ? 6 : 0, 0, 0);
     }
 
-    // While the window grows with its content, it has to stay on its screen. Maximized or sized by hand it can have any height.
-    void Stay()
+    // As long as nobody has sized the window, it is as tall as its content, if its screen allows that.
+    void Grow()
     {
-        var scroll = Find<ScrollViewer>("Scroll");
         IntPtr me = new WindowInteropHelper(window).Handle;
-        if (me == IntPtr.Zero || isShot) return;
-        if (window.WindowState != WindowState.Normal || window.SizeToContent != SizeToContent.Height) { scroll.MaxHeight = double.PositiveInfinity; return; }
+        if (me == IntPtr.Zero || isShot || isSized || window.WindowState != WindowState.Normal) return;
         Native.RECT place, work = Native.WorkArea(me);
-        scroll.MaxHeight = (work.Bottom - work.Top) * 96.0 / Native.GetDpiForWindow(me) - (window.ActualHeight - scroll.ActualHeight);
+        double around = window.ActualHeight - Find<ScrollViewer>("Scroll").ActualHeight, most = (work.Bottom - work.Top) * 96.0 / Native.GetDpiForWindow(me);
+        double tall = Math.Max(window.MinHeight, Math.Min(Find<Grid>("Page").DesiredSize.Height + around, most));
+        if (Math.Abs(tall - window.ActualHeight) > 1) window.Height = given.Height = tall;
+        // It opens in the middle of the screen and grows downwards.
         if (!isSettled && Native.GetWindowRect(me, out place) && place.Bottom > work.Bottom)
             Native.SetWindowPos(me, IntPtr.Zero, place.Left, Math.Max(work.Top, work.Bottom - (place.Bottom - place.Top)), 0, 0, 0x1 | 0x4 | 0x10);
     }
@@ -468,7 +472,7 @@ partial class Panel
         Renew("Bars");
         Renew("BigChats");
         ShowPeriod(true);
-        if (!isSettled && Is(view, "isFresh")) window.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, (Action)delegate { isSettled = true; });
+        window.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, (Action)delegate { Grow(); isSettled |= Is(view, "isFresh"); });
         Find<TextBlock>("Foot").Text = newest > 0
             ? NumOr(Get(view, "connected"), 0) == 0 ? T("Percentages are as of " + Moment(newest) + ".", "Проценты получены " + When(newest) + ".")
             : T("Percentages are as of " + Moment(newest) + ". Chats with the mod keep them up to date. You can close this window, the pause works without it.",
@@ -1218,6 +1222,7 @@ partial class Panel
         panel.window.ShowInTaskbar = false;
         panel.window.WindowStartupLocation = WindowStartupLocation.Manual;
         panel.window.Left = -4000;
+        panel.window.Height = 500; // the page must not be stretched
         if (options.ContainsKey("--size"))
         {
             // On a canvas the page can be larger than the screen.
@@ -1226,7 +1231,6 @@ partial class Panel
             var canvas = new Canvas();
             panel.window.Content = canvas;
             canvas.Children.Add(scroll);
-            scroll.MaxHeight = double.PositiveInfinity;
             scroll.Width = int.Parse(size[0]);
             scroll.Height = int.Parse(size[1]);
         }

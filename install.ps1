@@ -32,6 +32,7 @@ if ($wasShown) { [void]$stop.Set(); $stop.Dispose(); Get-Process LimitPause -Err
 try { Copy-Item $build $exe -Force } catch { throw "Close the Claude Manager window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
 
 foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
+Copy-Item (Join-Path $src 'icon.ico') (Join-Path $app 'manager.ico') -Force
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $app 'node.txt'), $node, $utf8)
 $config = Join-Path $app 'config.json'
@@ -70,12 +71,9 @@ $name = if ($Language -eq 'ru') { 'Менеджер Claude' } else { 'Claude Man
 $link = $shell.CreateShortcut((Join-Path $ShortcutFolder "$name.lnk"))
 $link.TargetPath = $exe
 $link.WorkingDirectory = $app
-$link.IconLocation = "$exe,0"
+$link.IconLocation = "$app\manager.ico,0" # a file of its own: Windows goes on showing an icon it knows even if the program has a new one
 $link.Description = 'Claude Code usage limits: pause chats and see what this PC spends'
 $link.Save()
-# Windows keeps showing the old icon until it is told that something has changed.
-Add-Type -Namespace LimitPause -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int what, int how, IntPtr one, IntPtr two);'
-[LimitPause.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 
 if ($wasShown) { Start-Process $exe -ArgumentList '--rows' }
 
