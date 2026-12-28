@@ -13,26 +13,6 @@
         </Grid>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style x:Key="Tick" TargetType="CheckBox">
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-        <StackPanel Orientation="Horizontal" Background="Transparent">
-          <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}" Background="Transparent" VerticalAlignment="Center">
-            <Path x:Name="Check" Data="M 3.5,7.5 L 6.5,10.5 L 11.5,4.5" StrokeThickness="2" Stroke="{DynamicResource Card}" Visibility="Hidden" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-          </Border>
-          <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
-        </StackPanel>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsChecked" Value="True">
-            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Ink}"/>
-            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Ink}"/>
-            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
-          </Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Mine}"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="34"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
@@ -65,6 +45,6 @@
 
   <DockPanel Grid.Row="2" Margin="0,2,0,0">
     <TextBlock x:Name="Split" DockPanel.Dock="Right" FontSize="13" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
-    <CheckBox x:Name="On" Style="{StaticResource Tick}" HorizontalAlignment="Left"><TextBlock x:Name="OnText"/></CheckBox>
+    <CheckBox x:Name="On" Style="{DynamicResource Tick}" HorizontalAlignment="Left"><TextBlock x:Name="OnText"/></CheckBox>
   </DockPanel>
 </Grid>

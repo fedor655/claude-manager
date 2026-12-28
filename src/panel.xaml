@@ -25,6 +25,27 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <Style x:Key="Tick" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <StackPanel Orientation="Horizontal" Background="Transparent">
+          <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" BorderThickness="1.5" BorderBrush="{DynamicResource Muted}" Background="Transparent" VerticalAlignment="Center">
+            <Path x:Name="Check" Data="M 3.5,7.5 L 6.5,10.5 L 11.5,4.5" StrokeThickness="2" Stroke="{DynamicResource Card}" Visibility="Hidden" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          </Border>
+          <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Box" Property="Background" Value="{DynamicResource Ink}"/>
+            <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Ink}"/>
+            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Mine}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
     <Style x:Key="Tab" TargetType="RadioButton">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
@@ -96,10 +117,15 @@
         <StackPanel x:Name="Waiting"/>
       </Border>
 
-      <Border x:Name="BigChatsCard" Style="{StaticResource Card}" Visibility="Collapsed">
+      <Border Style="{StaticResource Card}">
         <StackPanel>
           <DockPanel Margin="0,-4,-10,0">
-            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4"/>
+            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4" Visibility="Collapsed"/>
+            <StackPanel x:Name="RowsLook" DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
+              <RadioButton x:Name="RowsLights" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsLights}" IsChecked="True"/>
+              <RadioButton x:Name="RowsFill" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsFill}"/>
+            </StackPanel>
+            <CheckBox x:Name="RowsOn" DockPanel.Dock="Right" Style="{StaticResource Tick}" Margin="0,0,8,0" VerticalAlignment="Center" ToolTip="{DynamicResource S_RowsNote}"><TextBlock Text="{DynamicResource S_Rows}"/></CheckBox>
             <TextBlock Text="{DynamicResource S_BigChats}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
           <TextBlock x:Name="BigChatsNote" Style="{StaticResource Small}" Margin="0,2,0,10"/>

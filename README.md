@@ -14,7 +14,7 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 - **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC.
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
 - **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
-- **Shows the state of every chat in Claude itself (an experiment, in a branch of its own).** See [below](#chats-in-the-sidebar).
+- **Shows the state of every chat in Claude itself (an experiment, only in this branch).** See [below](#chats-in-the-sidebar).
 - **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
@@ -22,7 +22,7 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 You need Windows 10 or 11, [Node.js](https://nodejs.org) 18 or newer, and Claude Code 2.1.288 or newer, in the desktop app or in a terminal, signed in with a Claude subscription.
 
 ```powershell
-git clone https://github.com/fedor655/claude-manager
+git clone -b sidebar-colors https://github.com/fedor655/claude-manager
 cd claude-manager
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
@@ -39,20 +39,33 @@ There is no binary to download. The installer compiles the window on your PC wit
 
 ## Chats in the sidebar
 
-![Chats in the sidebar of the Claude app with green and red squares, scales and big lights. One of them is orange with an exclamation mark, and the card under another one shows its numbers](docs/rows.png)
+![Chats in the sidebar with squares, scales and white lights. One of them is orange with an exclamation mark, and the card under another one shows its numbers](docs/rows.png)
 
 *Made-up chats.*
 
-The branch [`sidebar-colors`](https://github.com/fedor655/claude-manager/tree/sidebar-colors) can do everything described here, and it also shows the state of every chat right in the sidebar of the Claude desktop app: how long it stays warm, how big its context is, and whether it is working, has an unread answer, is waiting for you or was cut off by a limit. Point at a chat to see its numbers. [What the colors mean, how to turn it on and off, and how it works](https://github.com/fedor655/claude-manager/tree/sidebar-colors#chats-in-the-sidebar).
+With **Show in Claude** turned on, the sidebar of the Claude desktop app tells you about every chat:
 
-To try it, close the Claude Manager window and run this in the folder you have cloned. Then open the window again and tick **Show in Claude**.
+- **The square** is green while the chat is warm. Bright green runs down like sand in an hourglass and leaves dark green behind. Once it is all gone, the chat has cooled down and the square turns red. If Claude Code has prepared a summary of an open chat, the square stays green, because coming back is cheap anyway.
+- **The scale** under the title is the context. It goes from green to red, a million tokens is full.
+- **A white light** blinks while the chat is working. **A blue one** means an unread answer, and **a yellow one** that Claude is waiting for you. These are the app's own small dots, only bigger.
+- **An orange chat with "!"** stopped in the middle, because a limit was reached or there was an error. It stays orange until you go on, for a week at most.
+- **Point at a chat** to see everything about it: how long it stays warm, the context, what the next answer takes, and what the chat has spent since it began, in tokens, dollars at API prices and kilowatt-hours.
 
-```powershell
-git switch sidebar-colors
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
+### Turn it on and off
 
-To go back, clear **Show in Claude**, close the window and do the same with `git switch main`. Settings and history stay.
+- **On:** open Claude Manager and tick **Show in Claude**, above the list of big chats. Next to it you can choose between two looks: **Lights**, as in the picture, and **Fill**, with the same colors over the whole row.
+- **Off:** clear the tick. Everything is gone at once.
+- **Off for a while:** click the Claude Manager icon near the clock, and click it again to bring everything back. Windows usually keeps new icons behind the **^** arrow. Drag the icon next to the clock if you want it in sight.
+- **After a restart of the PC** it is back once you open the window.
+
+### How it gets there
+
+Mods cannot draw in the sidebar, and Claude Manager does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. Accessibility reports movement too late for scrolling. So while the list moves, the window takes pictures of the sidebar and shows them with the lights on top, about 90 times a second. That way the lights stay on their titles. The pictures are never saved.
+
+It is an experiment, and there are limits:
+
+- An update of the Claude app can move things around. Then nothing is shown until Claude Manager is updated.
+- The app does not say which chat a row is, so it is found by its title. If several chats have the same title, the one used last is taken to be the first.
 
 ## How it works
 
@@ -81,7 +94,7 @@ Electricity is the roughest number here. Anthropic publishes nothing about it, s
 
 ## Privacy
 
-Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
+Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar, and what the sidebar looks like while you scroll. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
 
 ## Good to know
 
@@ -112,6 +125,7 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 | `src/chats.mjs` | which chats have cooled down and what coming back costs |
 | `src/view.mjs` | everything the window shows, as JSON |
 | `src/Panel.cs`, `src/*.xaml` | the window |
+| `src/Rows.cs`, `src/rows.mjs` | the state of the chats in the sidebar: drawing it, and what is in the chats |
 
 ## Roadmap
 

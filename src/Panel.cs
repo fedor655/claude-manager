@@ -48,7 +48,7 @@ class LimitRow
     public string Name;
 }
 
-class Panel
+partial class Panel
 {
     const string Fable = "seven_day_fable";
     static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
@@ -74,7 +74,7 @@ class Panel
     readonly Dictionary<string, RadioButton> tabs = new Dictionary<string, RadioButton>();
     readonly DispatcherTimer saveSoon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
     Dictionary<string, object> view;
-    bool isLoading = true, hasConfig, isEveryChat;
+    bool isLoading = true, hasConfig, isEveryChat, isShot;
     readonly Dictionary<string, DateTime> drawnAt = new Dictionary<string, DateTime>(); // the parts that wait while the mouse is on them
     readonly HashSet<string> old = new HashSet<string>();                               // those that have been waiting
     int shift;                  // how many weeks back the history shows
@@ -116,6 +116,8 @@ class Panel
         }
         Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
         Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
+        OnToggle(Find<CheckBox>("RowsOn"), delegate { ShowRowsLook(); if (!isLoading) SwitchRows(Find<CheckBox>("RowsOn").IsChecked == true); });
+        foreach (string name in new[] { "RowsLights", "RowsFill" }) Find<RadioButton>(name).Checked += delegate { if (!isLoading) Save(); }; // the lights notice by themselves
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
         window.MaxHeight = SystemParameters.WorkArea.Height;
@@ -130,6 +132,9 @@ class Panel
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
             "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
             "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
+            "S_Rows", T("Show in Claude", "Показывать в Claude"), "S_RowsLights", T("Lights", "Огоньки"), "S_RowsFill", T("Fill", "Заливка"),
+            "S_RowsNote", T("Shows the state of each chat in the sidebar of the Claude app.\nGreen: still warm. Red: cooled down. The scale is the context, a million tokens is full. A white light blinks while the chat is working.\nPoint at a chat to see everything about it. To hide it for a while, click the icon near the clock.\nAn experiment: an update of the app can break it.",
+                "Показывает состояние каждого чата в левой панели Claude.\nЗелёный — ещё тёплый, красный — остыл. Полоска — контекст, полная — это миллион токенов. Белый огонёк мигает, пока чат работает.\nНаведи мышку на чат, чтобы увидеть о нём всё. Чтобы скрыть на время, нажми на значок у часов.\nЭто проба: обновление Claude может её сломать."),
             "S_Speed", T("Speed", "Скорость расхода"),
             "S_ByDay", T("By day", "По дням"), "S_ByWeek", T("By week", "По неделям"),
             "S_Earlier", T("One week earlier", "Неделей раньше"), "S_Later", T("One week later", "Неделей позже"),
@@ -191,6 +196,8 @@ class Panel
             "Скорость за 5 часов считается по последнему часу, за неделю — по последним суткам. Справа — когда при такой скорости будет достигнут твой порог.\nНажми, чтобы увидеть графики этого лимита.");
         Find<StackPanel>("Speeds").Children.Add(r.Pick);
     }
+
+    void ShowRowsLook() { Find<StackPanel>("RowsLook").Visibility = Find<CheckBox>("RowsOn").IsChecked == true ? Visibility.Visible : Visibility.Collapsed; }
 
     // Checked and Unchecked rather than Click: that way the mouse, the keyboard and accessibility tools all work.
     void OnToggle(CheckBox box, Action also)
@@ -317,6 +324,11 @@ class Panel
             isLoading = true;
             var config = Obj(Get(view, "config"));
             Find<CheckBox>("On").IsChecked = Is(config, "on");
+            string look = Get(config, "rows") as string;
+            Find<RadioButton>(look == "fill" ? "RowsFill" : "RowsLights").IsChecked = true;
+            Find<CheckBox>("RowsOn").IsChecked = look != null;
+            ShowRowsLook();
+            if (look != null && !isShot) SwitchRows(true);
             foreach (var r in rows)
             {
                 var c = Obj(Get(config, r.Key));
@@ -633,15 +645,17 @@ class Panel
     {
         const int Few = 4, Many = 25;
         var chats = Obj(Get(view, "chats"));
-        if (chats.Count == 0) return;
+        var note = Find<TextBlock>("BigChatsNote");
+        if (chats.Count == 0) { if (note.Text == "") note.Text = T("Counting…", "Считаю…"); return; }
         var warm = new List<Dictionary<string, object>>();
         var cold = new List<Dictionary<string, object>>();
         foreach (object o in List(Get(chats, "list"))) (Is(Obj(o), "isCold") ? cold : warm).Add(Obj(o));
         warm.Sort((a, b) => NumOr(Get(a, "coldAt"), 0).CompareTo(NumOr(Get(b, "coldAt"), 0)));
-        Find<Border>("BigChatsCard").Visibility = warm.Count + cold.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (warm.Count + cold.Count == 0) return;
+        // Without big chats the card still stays: the switch for the sidebar is on it.
+        bool isNone = warm.Count + cold.Count == 0;
+        Find<Grid>("BigChats").Visibility = isNone ? Visibility.Collapsed : Visibility.Visible;
         var start = Obj(Get(chats, "start"));
-        Find<TextBlock>("BigChatsNote").Text = T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
+        note.Text = isNone ? T("None has more than 100K tokens.", "Больше 100 тыс. токенов пока ни в одном.") : T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
             + (start.Count == 0 ? "" : T(" A new chat takes " + Price(start) + " plus explaining everything again.", " Новый чат: " + Price(start) + " плюс объяснения с нуля."));
         var more = Find<Button>("MoreChats");
         more.Visibility = Math.Max(warm.Count, cold.Count) > Few ? Visibility.Visible : Visibility.Collapsed;
@@ -943,6 +957,7 @@ class Panel
         var config = new Dictionary<string, object>();
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
+        config["rows"] = Find<CheckBox>("RowsOn").IsChecked != true ? null : Find<RadioButton>("RowsFill").IsChecked == true ? "fill" : "lights";
         if (KwhPrice().HasValue) config["kwhPrice"] = KwhPrice().Value;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
         try
@@ -1062,7 +1077,7 @@ class Panel
 
     static void TakeShot(Application app, Dictionary<string, string> options, string theme)
     {
-        var panel = new Panel(theme);
+        var panel = new Panel(theme) { isShot = true };
         var data = Parse(File.ReadAllText(options["--view"], Encoding.UTF8));
         panel.window.ShowInTaskbar = false;
         panel.window.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -1093,6 +1108,8 @@ class Panel
             else if (args[i] == "light" || args[i] == "dark") theme = args[i];
             else if (args[i] == "en" || args[i] == "ru") isRussian = args[i] == "ru";
         }
+        if (Array.IndexOf(args, "--rows") >= 0) { Rows.Run(theme); return; }
+        if (options.ContainsKey("--rows-shot")) { Rows.TakeShot(options["--rows-shot"], theme, Array.IndexOf(args, "fill") >= 0); return; }
         var app = new Application();
         if (options.ContainsKey("--view")) { TakeShot(app, options, theme); return; }
 

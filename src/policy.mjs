@@ -21,7 +21,7 @@ export const applies = (w, model) => w !== 'seven_day_fable' || isFable(model)
 
 // Broken or partial settings become usable ones. A value we do not understand never turns the pause on.
 export function cleanConfig(raw) {
-  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en', kwhPrice: num(raw?.kwhPrice) && raw.kwhPrice > 0 ? raw.kwhPrice : null }
+  const out = { on: raw?.on === true, lang: raw?.lang === 'ru' ? 'ru' : 'en', kwhPrice: num(raw?.kwhPrice) && raw.kwhPrice > 0 ? raw.kwhPrice : null, rows: raw?.rows === 'fill' ? 'fill' : raw?.rows ? 'lights' : null }
   for (const w of WINDOWS) {
     const given = raw?.[w]
     const limit = num(given?.limit) ? Math.round(given.limit) : DEFAULTS[w].limit
@@ -140,7 +140,7 @@ export const BIG_CHAT = 100_000
 
 // The rate of a model by its id or by the name people see: "claude-opus-5-6", "claude-opus-5-6[1m]" or "Opus 5.6".
 const plain = s => String(s ?? '').toLowerCase().replace(/\[.*?\]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-function rateOf(rates, model) {
+export function rateOf(rates, model) {
   const all = rates?.models ?? {}, name = plain(model)
   if (!name) return undefined
   return all[name] ?? all[Object.keys(all).filter(id => `${plain(id)}-`.includes(`-${name}-`)).sort().at(-1)]

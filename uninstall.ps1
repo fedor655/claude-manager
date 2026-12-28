@@ -9,6 +9,8 @@ $app = Join-Path $ClaudeHome 'limit-pause'
 $mod = Join-Path $ClaudeHome 'skills\limit-pause'
 $exe = Join-Path $app 'LimitPause.exe'
 
+$stop = $null # ends what is shown in the sidebar of the Claude app
+if ([Threading.EventWaitHandle]::TryOpenExisting('LimitPauseRowsStop', [ref]$stop)) { [void]$stop.Set(); $stop.Dispose() }
 Get-Process LimitPause -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null }
 $node = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if ($node -and (Test-Path "$app\settings.mjs")) { & $node "$app\settings.mjs" remove (Join-Path $ClaudeHome 'settings.json') "$app\guard.mjs" }
@@ -21,7 +23,7 @@ if ($All) {
     if (Test-Path "$app\collect.mjs") { Remove-Item -LiteralPath $app -Recurse -Force -Confirm:$false }
     'Claude Manager is removed together with its settings and history.'
 } else {
-    foreach ($f in 'LimitPause.exe', 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs', 'rates.json', 'guard.on', 'node.txt', 'wanted', 'shown.json', 'chats', 'waiting') {
+    foreach ($f in 'LimitPause.exe', 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs', 'rates.json', 'guard.on', 'node.txt', 'wanted', 'shown.json', 'chats', 'waiting') {
         if (Test-Path "$app\$f") { Remove-Item -LiteralPath "$app\$f" -Recurse -Force -Confirm:$false }
     }
     "Claude Manager is removed. Settings and history are still in $app"
