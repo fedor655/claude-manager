@@ -211,8 +211,8 @@ partial class Panel
         line.Children.Add(name); line.Children.Add(r.Rate); line.Children.Add(r.Ahead);
         r.Pick = new RadioButton { GroupName = "Speed", Style = (Style)window.Resources["Tab"], Padding = new Thickness(12, 3, 12, 3), Content = line, IsChecked = rows.Count == 1 };
         r.Pick.Checked += delegate { ShowPace(); };
-        r.Pick.ToolTip = T("The 5-hour speed is measured over the last hour, the weekly ones over the last day. On the right is when your threshold is reached at this speed.\nClick to see the charts for this limit.",
-            "Скорость за 5 часов считается по последнему часу, за неделю — по последним суткам. Справа — когда при такой скорости будет достигнут твой порог.\nНажми, чтобы увидеть графики этого лимита.");
+        r.Pick.ToolTip = T("The 5-hour speed is measured over the last hour, the weekly ones over the last day. On the right is where that leads: whether the limit lasts until the reset, and if not, when it runs out or the pause begins.\nClick to see the charts for this limit.",
+            "Скорость за 5 часов считается по последнему часу, за неделю — по последним суткам. Справа — к чему это ведёт: хватит ли лимита до сброса, а если нет, когда он кончится или начнётся пауза.\nНажми, чтобы увидеть графики этого лимита.");
         Find<StackPanel>("Speeds").Children.Add(r.Pick);
     }
 
@@ -523,12 +523,16 @@ partial class Panel
         foreach (var r in rows)
         {
             bool isWeek = r.Key != "five_hour";
-            double limit = r.On.IsChecked == true ? r.Limit.Value : 100, used = r.Now ?? 0, speed = r.Speed ?? 0;
+            // What stops the work first: the pause, if it is on, otherwise the limit itself.
+            bool isPausing = Find<CheckBox>("On").IsChecked == true && r.On.IsChecked == true;
+            double limit = isPausing ? r.Limit.Value : 100, used = r.Now ?? 0, speed = r.Speed ?? 0;
             string ahead = "";
             if (r.Speed.HasValue && r.Until.HasValue)
             {
-                double at = speed > 0.02 ? r.At + (limit - used) / speed * 3600e3 : double.MaxValue;
-                ahead = used >= limit ? T("threshold reached", "порог достигнут") : at >= r.Until.Value ? T("lasts until the reset", "до сброса хватит") : (int)limit + "% " + Ahead(at);
+                double at = speed > 0.02 ? r.At + (limit - used) / speed * 3600e3 : double.MaxValue, left = Math.Max(0, r.Until.Value - r.At) / 3600e3;
+                ahead = used >= limit ? isPausing ? T("threshold reached", "порог достигнут") : T("used up", "лимит кончился")
+                    : at >= r.Until.Value ? T("enough, " + About(used + speed * left) + " at the reset", "хватит, к сбросу " + About(used + speed * left))
+                    : isPausing ? T("pause ", "пауза ") + Ahead(at) : T("runs out ", "кончится ") + Ahead(at);
             }
             r.Rate.Text = !r.Speed.HasValue ? T("no fresh data", "нет свежих данных") : About(isWeek ? speed * 24 : speed) + (isWeek ? T(" a day", " в день") : T(" an hour", " в час"));
             r.Rate.SetResourceReference(TextBlock.ForegroundProperty, r.Speed.HasValue ? "Ink" : "Muted");
