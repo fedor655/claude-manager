@@ -14,6 +14,7 @@ Pauses your Claude Code chats before you run out of usage, and shows how much th
 - **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC.
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
 - **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost at your own price.
+- **Shows the state of every chat in Claude itself (an experiment, in a branch of its own).** See [below](#chats-in-the-sidebar).
 - **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
@@ -35,6 +36,23 @@ There is no binary to download. The installer compiles the window on your PC wit
 - **Update:** run `git pull`, then `install.ps1` again. Settings and history are kept.
 - **Remove:** run `uninstall.ps1`. Add `-All` to delete settings and history as well.
 - **Language:** English and Russian. The installer picks one from your Windows settings, or takes `-Language en`.
+
+## Chats in the sidebar
+
+![Chats in the sidebar of the Claude app with green and red squares, scales and big lights. One of them is orange with an exclamation mark, and the card under another one shows its numbers](docs/rows.png)
+
+*Made-up chats.*
+
+The branch [`sidebar-colors`](https://github.com/fedor655/claude-manager/tree/sidebar-colors) can do everything described here, and it also shows the state of every chat right in the sidebar of the Claude desktop app: how long it stays warm, how big its context is, and whether it is working, has an unread answer, is waiting for you or was cut off by a limit. Point at a chat to see its numbers. [What the colors mean, how to turn it on and off, and how it works](https://github.com/fedor655/claude-manager/tree/sidebar-colors#chats-in-the-sidebar).
+
+To try it, close the Claude Manager window and run this in the folder you have cloned. Then open the window again and tick **Show in Claude**.
+
+```powershell
+git switch sidebar-colors
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+To go back, clear **Show in Claude**, close the window and do the same with `git switch main`. Settings and history stay.
 
 ## How it works
 
