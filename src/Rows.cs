@@ -1,13 +1,13 @@
 // Shows the state of the chats in the sidebar of the Claude app. An experiment, started by the switch in the window: --rows
 // Two looks. "lights": a square before the title and a scale of the context under it. While the chat is warm, the square is
 // green: a bright one runs down and leaves a dark one. Once the bright one is gone, the chat has cooled down and the square
-// turns red. "fill": the same over the whole row. In both a white light blinks while the chat is working, a chat that a limit has cut off is orange, and pointing at a
-// row tells everything about it.
+// turns red. "fill": the same over the whole row. In both a white light blinks while the chat is working, a chat that a limit
+// has cut off is orange, and pointing at a row tells everything about it.
 //
 // The app itself is not touched. A see-through window lies right above it and lets every click through.
 //  - Where the rows are it learns through accessibility, the way screen readers do (Watch).
-//  - That comes a sixth of a second late. So while the list is scrolled, it looks at a narrow strip of the sidebar in each
-//    frame on the screen and finds out how far the titles have moved (Follow).
+//  - That comes a sixth of a second late. So while the list is scrolled, it takes pictures of the sidebar, finds out how far
+//    the titles have moved, and shows these pictures with the lights on them (Follow). They cannot come apart that way.
 //  - What is in the chats comes from rows.mjs (Feed).
 // An icon near the clock hides all of it with one click.
 // To check the looks: --rows-shot picture.png [fill] [light|dark] [en|ru] draws a made-up sidebar.
@@ -113,7 +113,7 @@ partial class Panel
             public string Ask;                      // the question for rows.mjs
             public AutomationElement First, Last;   // of the rows on the screen
             public Rect FirstPlace, LastPlace;
-            public float[] Outline;                 // of the strip that Follow looks at
+            public float[] Outline;                 // what the camera has seen then
 
             public bool IsSame(Look b)
             {
@@ -136,6 +136,8 @@ partial class Panel
         volatile int pressedAt = Environment.TickCount - 60000; // a reason to look closely: a click in the sidebar, or a chat has begun to work or ended
         volatile int wokenAt = Environment.TickCount - 60000;   // a reason to follow the list
         volatile int movedAt = Environment.TickCount - 60000;   // the list has moved
+        volatile int pointerAt = Environment.TickCount - 60000; // the mouse has moved over the sidebar
+        Native.POINT pointer;
         volatile Look look;             // what the glass is painted for. null: nothing to show
         readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>(); // the rows as they were painted last
         string pointed, tipShown = "";  // the row under the mouse, and what the tip depends on
@@ -235,7 +237,7 @@ partial class Panel
 
         void Watch()
         {
-            var strip = new Strip();
+            var camera = new Camera();
             IntPtr window = IntPtr.Zero;
             AutomationElement page = null, sidebar = null;
             int readAt = 0, badSince = 0; // since when there has been nothing to show the lights on, 0: all is well
@@ -282,11 +284,11 @@ partial class Panel
 
                     // Something is different. The app is late to tell about movement, so new places count only when they are
                     // the same twice and the picture has not moved in between.
-                    float[] before = strip.Take(next);
+                    float[] before = camera.Take(next);
                     Thread.Sleep(170);
                     if (Environment.TickCount - movedAt < 200) continue;
                     var again = Read(window, sidebar);
-                    again.Outline = strip.Take(again);
+                    again.Outline = camera.Take(again);
                     double match;
                     if (!isHidden && next.IsSame(again) && Shift(before, again.Outline, 0, 60, out match) == 0) { Show(again); readAt = Environment.TickCount; }
                 }
@@ -397,13 +399,14 @@ partial class Panel
 
         // --- Keeping up with the list while it moves, in its own thread ---
 
+        const int Coast = 200; // for so long after the last movement it can go on
+
         void Follow()
         {
-            var strip = new Strip();
+            var camera = new Camera();
             Look of = null;
-            float[] anchor = null;                      // the outline that later ones are compared with
-            int anchorAt = 0, misses = 0;
-            var path = new List<KeyValuePair<double, int>>(); // where the list was at the last looks: time in ms, pixels since the rows were read
+            float[] anchor = null, seen = null;         // the outline that later ones are compared with, and the last one
+            int anchorAt = 0, place = 0, misses = 0;    // place: how far the list has moved since its rows were read
             while (!isOver)
             {
                 try
@@ -415,45 +418,46 @@ partial class Panel
                         wakeFollow.WaitOne(glass.IsLively ? 25 : 400);
                         continue;
                     }
-                    if (now != of) { of = now; anchor = now.Outline; anchorAt = misses = 0; path.Clear(); }
+                    if (now != of) { of = now; anchor = now.Outline; seen = null; anchorAt = place = misses = 0; }
 
-                    // The list is watched frame by frame while it moves. While it only could, a dozen looks a second are enough.
-                    if (Environment.TickCount - movedAt > 700 && Environment.TickCount - wokenAt > 700) wakeFollow.WaitOne(glass.IsLively ? 25 : 60);
-                    double time;
-                    float[] outline = strip.Take(now, out time);
-                    int last = path.Count > 0 ? path[path.Count - 1].Value : glass.Moved;
-                    double match;
-                    int shift = anchorAt + Shift(anchor, outline, last - anchorAt, 140, out match);
-                    if (match < 0.7) shift = anchorAt + Shift(anchor, outline, 0, outline.Length - 250, out match); // it has jumped
+                    // The list is watched all the time while it moves, and closely while the mouse is about to scroll it.
+                    bool isMoving = Environment.TickCount - movedAt < Coast;
+                    if (!isMoving) glass.Refresh();
+                    if (Environment.TickCount - Math.Max(movedAt, wokenAt) > 700) wakeFollow.WaitOne(Environment.TickCount - Math.Max(pointerAt, movedAt) < 5000 ? 1 : glass.IsLively ? 25 : 60);
+                    float[] outline = camera.Take(now, isMoving);
+                    int was = place;
+                    double match = 1;
+                    if (seen == null || !IsEqual(seen, outline))
+                    {
+                        place = anchorAt + Shift(anchor, outline, was - anchorAt, 140, out match);
+                        if (match < 0.7) place = anchorAt + Shift(anchor, outline, 0, outline.Length - 250, out match); // it has jumped
+                    }
                     if (match < 0.55)
                     {
                         // The list has been changed and not only moved. Reading the rows again will tell.
-                        path.Clear();
+                        place = was;
+                        seen = null;
+                        if (isMoving) glass.Show(now, place, camera.Picture, false);
                         movedAt = Environment.TickCount - 150;
                         if (++misses == 12) { glass.Lose(now); wakeWatch.Set(); }
                         continue;
                     }
                     misses = 0;
-                    if (shift != last) wokenAt = movedAt = Environment.TickCount;
-                    path.Add(new KeyValuePair<double, int>(time, shift));
-                    if (path.Count > 4) path.RemoveAt(0);
-                    if (Math.Abs(shift - anchorAt) > outline.Length / 2) { anchor = outline; anchorAt = shift; }
-                    glass.Move(now, shift, Ahead(path, Since.Elapsed.TotalMilliseconds - time + ToScreen));
+                    seen = outline;
+                    if (place != was) wokenAt = movedAt = Environment.TickCount;
+                    if (Math.Abs(place - anchorAt) > outline.Length / 2) { anchor = outline; anchorAt = place; }
+                    if (isMoving) glass.Show(now, place, camera.Picture, true);
+                    else if (place != was) glass.Move(now, place);
                 }
                 catch (Exception) { Thread.Sleep(100); }
             }
         }
 
-        const double ToScreen = 11; // milliseconds from drawing to the screen, measured
-
-        // How far the list will have moved by the time the new picture is on the screen.
-        static int Ahead(List<KeyValuePair<double, int>> path, double later)
+        static bool IsEqual(float[] a, float[] b)
         {
-            int n = path.Count;
-            if (n < 2 || path[n - 1].Value == path[n - 2].Value) return 0;
-            var from = path[Math.Max(0, n - 3)];
-            double passed = path[n - 1].Key - from.Key;
-            return passed <= 0 || passed > 100 ? 0 : (int)Math.Max(-120, Math.Min(120, Math.Round((path[n - 1].Value - from.Value) / passed * later)));
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         // How far b is from a: the shift where the two outlines fit best. match: 1 is a perfect fit.
@@ -479,61 +483,48 @@ partial class Panel
             return best;
         }
 
-        // The beginnings of the titles on the screen, as an outline: how much is going on in each line of pixels.
-        // Only changes from left to right count, so colors that lie evenly over the row do not disturb.
-        class Strip
+        // Takes pictures of the sidebar on the screen, and an outline of them: how much is going on in each line of pixels, where
+        // the titles begin. Only changes from left to right count, so colors that lie evenly over a row do not disturb.
+        class Camera
         {
-            public const int Wide = 64;
-            readonly IntPtr screen = Native.GetDC(IntPtr.Zero), memory;
+            const int Strip = 64;       // so wide is the part that the outline is made of
+            public readonly IntPtr Picture;
+            readonly IntPtr screen = Native.GetDC(IntPtr.Zero);
+            readonly int[] line = new int[Strip];
             IntPtr bitmap, bits;
-            int height;
-            int[] pixels;
+            int width, height;
 
-            public Strip() { memory = Native.CreateCompatibleDC(screen); }
+            public Camera() { Picture = Native.CreateCompatibleDC(screen); }
 
-            public static int Left(Look r)
+            // isWhole: a picture of all of it. Otherwise only of the part for the outline.
+            public float[] Take(Look r, bool isWhole = false)
             {
-                double left = double.MaxValue;
-                foreach (var row in r.Rows) left = Math.Min(left, row.Text);
-                return (int)left + 3;
-            }
-
-            public float[] Take(Look r) { double time; return Take(r, out time); }
-
-            // time: the moment the picture shows. Windows makes one wait for it, sometimes for 5 ms and sometimes for 20, and it
-            // shows the end of the wait. That has been measured: only with it the list moves evenly from picture to picture.
-            public float[] Take(Look r, out double time)
-            {
-                int high = (int)r.View.Height;
-                if (high != height)
+                int wide = (int)r.View.Width, high = (int)r.View.Height, x = (int)r.View.X, y = (int)r.View.Y;
+                if (wide != width || high != height)
                 {
                     IntPtr old = bitmap;
-                    Native.SelectObject(memory, bitmap = Native.CreateBitmap(screen, Wide, high, out bits));
+                    Native.SelectObject(Picture, bitmap = Native.CreateBitmap(screen, width = wide, height = high, out bits));
                     if (old != IntPtr.Zero) Native.DeleteObject(old);
-                    height = high;
-                    pixels = new int[Wide * high];
                 }
-                double from = Since.Elapsed.TotalMilliseconds;
-                Native.BitBlt(memory, 0, 0, Wide, high, screen, Left(r), (int)r.View.Y, 0x00CC0020);
+                double text = double.MaxValue;
+                foreach (var row in r.Rows) text = Math.Min(text, row.Text);
+                int left = Math.Max(0, Math.Min(wide - Strip, (int)text + 3 - x));
+                if (isWhole) Native.BitBlt(Picture, 0, 0, wide, high, screen, x, y, 0x00CC0020);
+                else Native.BitBlt(Picture, left, 0, Strip, high, screen, x + left, y, 0x00CC0020);
                 Native.GdiFlush();
-                time = from + (Since.Elapsed.TotalMilliseconds - from) * 0.9;
-                Marshal.Copy(bits, pixels, 0, pixels.Length);
-                return Outline(pixels, high);
-            }
 
-            public static float[] Outline(int[] pixels, int high)
-            {
                 var outline = new float[high];
-                for (int y = 0; y < high; y++)
+                for (int i = 0; i < high; i++)
                 {
-                    int sum = 0, at = y * Wide, before = pixels[at] >> 8 & 255;
-                    for (int x = 1; x < Wide; x++)
+                    Marshal.Copy(IntPtr.Add(bits, (i * wide + left) * 4), line, 0, Strip);
+                    int sum = 0, before = line[0] >> 8 & 255;
+                    for (int k = 1; k < Strip; k++)
                     {
-                        int here = pixels[at + x] >> 8 & 255;
+                        int here = line[k] >> 8 & 255;
                         sum += Math.Abs(here - before);
                         before = here;
                     }
-                    outline[y] = sum;
+                    outline[i] = sum;
                 }
                 return outline;
             }
@@ -630,11 +621,13 @@ partial class Panel
             Native.RECT frame;
             if (!Native.IsOnScreen(now.Window) || !Native.GetWindowRect(now.Window, out frame) || !frame.Equals(now.Frame)) { Show(null); wakeWatch.Set(); return; }
             glass.StayAbove(now.Window);
+            if (Environment.TickCount - movedAt > 1000) glass.Refresh(); // Follow does that too, but a picture of the list must never stay
             ReadConfig();
             Paint(false);
 
             Native.POINT p;
             bool isInside = Native.GetCursorPos(out p) && now.View.Contains(p.X, p.Y) && Native.GetAncestor(Native.WindowFromPoint(p), 2) == now.Window;
+            if (isInside && (p.X != pointer.X || p.Y != pointer.Y)) { pointer = p; pointerAt = Environment.TickCount; }
             if (isInside && Native.IsMouseDown()) { pressedAt = Environment.TickCount; wakeWatch.Set(); }
             if (isInside != isPointed) { isPointed = isInside; wakeFollow.Set(); }
             Row under = isInside ? now.Rows.Find(r => r.Place.Contains(p.X, p.Y - glass.Moved)) : null;
@@ -677,7 +670,7 @@ partial class Panel
                 }
                 shown.Add(new Sprite { Key = row.Key, Wide = wide, High = high, Pixels = sprite.Pixels, Sign = sign, X = (int)(row.Place.X - now.View.X) - edge, Y = (int)(row.Place.Y - now.View.Y) });
             }
-            if (isChanged || shown.Count != glass.Count) glass.Put(now, shown, scale, isNew);
+            if (isChanged || shown.Count != glass.Count) { glass.Put(now, shown, scale, isNew); wakeFollow.Set(); }
         }
 
         // --- The see-through window ---
@@ -694,7 +687,7 @@ partial class Panel
             IntPtr bitmap, bits;
             Look look;
             Rect placed;                // where the window is
-            int width, height, moved, lead, busy;
+            int width, height, moved, busy;
             int[] frame;
             float[] glow;               // how bright a lamp is around its middle
             int glowSize, lampX;        // lampX: from the right edge of a row to the middle of its lamp
@@ -702,6 +695,7 @@ partial class Panel
             List<Sprite> rows = new List<Sprite>();
             string pointed;
             bool isShown, isLost;
+            bool isApart, isCopy;       // left out of pictures of the screen; shows such a picture with the lights on it
             double shownAt, brightness = -1;
             byte alpha;                 // appears softly
 
@@ -739,7 +733,8 @@ partial class Panel
                     MakeGlow(scale);
                     if (isNew)
                     {
-                        moved = lead = 0;
+                        EndCopy();
+                        moved = 0;
                         isLost = false;
                         if (!isShown) shownAt = Since.Elapsed.TotalMilliseconds;
                         isShown = true;
@@ -749,23 +744,42 @@ partial class Panel
                 }
             }
 
-            // ahead: how much further the list will be when this gets to the screen.
-            public void Move(Look of, int to, int ahead)
+            public void Move(Look of, int to)
             {
                 lock (gate)
                 {
                     if (of != look || !isShown) return;
-                    bool isChanged = to + ahead != moved + lead;
                     moved = to;
-                    lead = ahead;
-                    Present(isChanged);
+                    Present(true);
                 }
             }
 
-            public void Refresh() { lock (gate) if (isShown) { bool isChanged = lead != 0; lead = 0; Present(isChanged); } }
+            // While the list moves: shows this picture of the sidebar with the lights on it. The lights must not be in the
+            // picture themselves, so Windows is told to leave this window out from the next one on. isKnown: the place is.
+            public void Show(Look of, int to, IntPtr picture, bool isKnown)
+            {
+                lock (gate)
+                {
+                    if (of != look || !isShown) return;
+                    moved = to;
+                    if (!isApart) { isApart = Native.SetWindowDisplayAffinity(Handle, 0x11); Present(true); return; }
+                    isCopy = true;
+                    Present(true, picture, isKnown);
+                }
+            }
+
+            // It is see-through again.
+            void EndCopy()
+            {
+                isCopy = false;
+                if (isApart) Native.SetWindowDisplayAffinity(Handle, 0);
+                isApart = false;
+            }
+
+            public void Refresh() { lock (gate) if (isShown) { bool isChanged = isCopy; EndCopy(); Present(isChanged); } }
             public void SetPointed(string key) { if (key != pointed) lock (gate) { pointed = key; if (isShown) Present(true); } }
-            public void Lose(Look of) { lock (gate) if (of == look && isShown) { isLost = true; isShown = false; Present(true); } }
-            public void Hide() { lock (gate) if (isShown) { isShown = false; Present(true); } }
+            public void Lose(Look of) { lock (gate) if (of == look && isShown) { EndCopy(); isLost = true; isShown = false; Present(true); } }
+            public void Hide() { lock (gate) if (isShown) { EndCopy(); isShown = false; Present(true); } }
 
             // Right above the app, so that whatever covers the app covers the lights too.
             public void StayAbove(IntPtr app)
@@ -775,18 +789,19 @@ partial class Panel
                 Native.SetWindowPos(Handle, above == Handle ? IntPtr.Zero : above, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40 | (above == Handle ? 4 : 0));
             }
 
-            void Present(bool isChanged)
+            void Present(bool isChanged, IntPtr picture = default(IntPtr), bool hasLights = true)
             {
+                if (isCopy && picture == IntPtr.Zero) return; // the next picture comes in a moment
                 double now = Since.Elapsed.TotalMilliseconds, light = busy > 0 ? Blink(now) : 0;
                 byte next = (byte)Math.Max(1, Math.Min(255, (now - shownAt) / 120 * 255));
                 if (!isChanged && light == brightness && next == alpha) return;
                 brightness = light;
                 alpha = next;
                 Array.Clear(frame, 0, frame.Length);
-                if (isShown)
+                if (isShown && hasLights)
                     foreach (var s in rows)
                     {
-                        int y = s.Y + moved + lead, from = Math.Max(0, -s.X), wide = Math.Min(s.Wide, width - s.X) - from;
+                        int y = s.Y + moved, from = Math.Max(0, -s.X), wide = Math.Min(s.Wide, width - s.X) - from;
                         if (y + s.High <= 0 || y >= height || wide <= 0) continue;
                         for (int line = Math.Max(0, -y); line < Math.Min(s.High, height - y); line++) Array.Copy(s.Pixels, line * s.Wide + from, frame, (y + line) * width + s.X + from, wide);
                         if (s.Sign == Sign.None || s.Key == pointed) continue; // under the mouse the app shows its menu button there
@@ -797,6 +812,12 @@ partial class Panel
                 var zero = new Native.POINT();
                 var blend = new Native.BLEND { Alpha = alpha, Format = 1 };
                 var size = new Native.POINT { X = width, Y = height }; // without the size Windows takes no new picture
+                if (isCopy)
+                {
+                    Native.GdiAlphaBlend(picture, 0, 0, width, height, memory, 0, 0, width, height, blend);
+                    Native.UpdateLayeredWindow(Handle, screen, IntPtr.Zero, ref size, picture, ref zero, 0, ref blend, 4); // 4: not see-through
+                    return;
+                }
                 if (placed == look.View) { Native.UpdateLayeredWindow(Handle, screen, IntPtr.Zero, ref size, memory, ref zero, 0, ref blend, 2); return; }
                 placed = look.View;
                 var at = new Native.POINT { X = (int)placed.X, Y = (int)placed.Y };
@@ -1119,6 +1140,8 @@ partial class Panel
         [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr what);
         [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr to, int x, int y, int width, int height, IntPtr from, int fromX, int fromY, int how);
         [DllImport("gdi32.dll")] public static extern bool GdiFlush();
+        [DllImport("gdi32.dll")] public static extern bool GdiAlphaBlend(IntPtr to, int x, int y, int width, int height, IntPtr from, int fromX, int fromY, int fromWidth, int fromHeight, BLEND blend);
+        [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr window, int how);
         [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO info, int usage, out IntPtr bits, IntPtr section, int offset);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int id);

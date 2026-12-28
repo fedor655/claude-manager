@@ -53,7 +53,7 @@ Turn on **Show in Claude** in the window, next to the list of big chats. Then in
 
 There is a second look, **Fill**, with the same colors over the whole row. To hide all of it for a while, click the icon near the clock.
 
-Mods cannot draw in the sidebar, and Claude Manager does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. While you scroll, it also looks at a strip of the sidebar on the screen, 64 pixels wide, to keep up with the list. Those pictures are compared in memory and never saved.
+Mods cannot draw in the sidebar, and Claude Manager does not touch the app's files. Instead a see-through window without a frame lies exactly above the sidebar and lets every click through. It learns where the rows are the way screen readers do, through Windows accessibility. Accessibility reports movement too late for scrolling. So while the list moves, the window takes pictures of the sidebar and shows them with the lights on top, about 90 times a second. That way the lights stay on their titles. The pictures are never saved.
 
 It is an experiment, and there are limits:
 
@@ -88,7 +88,7 @@ Electricity is the roughest number here. Anthropic publishes nothing about it, s
 
 ## Privacy
 
-Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar and a strip of it on the screen. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
+Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar, and what the sidebar looks like while you scroll. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
 
 ## Good to know
 
