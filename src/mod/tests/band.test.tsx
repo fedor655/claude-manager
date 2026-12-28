@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const BAND = {
   plugin: 'limit-pause',
@@ -94,4 +94,42 @@ test('the mod notices by itself that the chat has cooled down and reports it to 
   }
   const report = Object.entries(files).find(([name]) => name.startsWith('chats/chat.json'))?.[1]
   expect(JSON.parse(report ?? '{}')).toEqual({ time: NOW, expiresAt: NOW - 1000, hasSummary: false, model: 'Opus 5.6' })
+})
+
+test('without a window one chat keeps the journal going, and not more often than needed', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const runs: string[] = []
+  let writtenAt = NOW - 60_000 // a window has just been closed
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 1_000_000 }, rateLimits: [], promptCache: undefined } }))
+  on('session.id', () => ({ value: 'chat' }))
+  on('session.model', () => ({ value: 'Opus 5.6' }))
+  on('state.get', () => ({ value: { value: null, version: 1 } }))
+  on('state.set', () => ({ value: { isSet: true, version: 2 } }))
+  on('fs.rename', () => ({ value: undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path.endsWith('node.txt')) return { value: 'C:\\node\\node.exe\r\n' }
+    throw new Error('no such file')
+  })
+  on('fs.stat', (_, e) => {
+    if (e.path.replace(/\\/g, '/').endsWith('journal/at')) return { value: { kind: 'file', size: 0, mtimeMs: writtenAt } }
+    throw new Error('no such file')
+  })
+  on('fs.write', (_, e) => {
+    if (e.path.replace(/\\/g, '/').endsWith('journal/at')) writtenAt = clock.now()
+    return { value: undefined }
+  })
+  on('process.run', (_, e) => {
+    runs.push(e.argv.map(a => a.replace(/^.*[\\/]/, '')).join(' '))
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(5 * 60_000)
+  expect(runs).toEqual([])
+  await clock.advance(6 * 60_000)
+  expect(runs).toEqual(['node.exe collect.mjs --journal'])
+  await clock.advance(5 * 60_000)
+  expect(runs.length).toBe(1)
+  await clock.advance(6 * 60_000)
+  expect(runs.length).toBe(2)
 })
