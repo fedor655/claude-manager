@@ -86,6 +86,32 @@
       <Setter Property="Padding" Value="10,0,10,3"/>
     </Style>
 
+    <Style TargetType="ToolTip">
+      <Setter Property="LayoutTransform" Value="{DynamicResource Zoom}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+        <Border MaxWidth="420" Padding="12,8,12,9" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Line}" Background="{DynamicResource Card}">
+          <ContentPresenter TextElement.FontFamily="Segoe UI" TextElement.FontSize="13" TextElement.Foreground="{DynamicResource Ink}">
+            <ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></ContentPresenter.Resources>
+          </ContentPresenter>
+        </Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="14"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Grid Background="Transparent">
+          <Track x:Name="PART_Track" IsDirectionReversed="True">
+            <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+            <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+              <Border x:Name="Bar" Margin="4,3" CornerRadius="3" Background="{DynamicResource Line}"/>
+              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource Muted}"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="Background" Value="{DynamicResource Card}"/>
       <Setter Property="CornerRadius" Value="10"/>
@@ -103,29 +129,36 @@
     </Style>
   </Window.Resources>
 
-  <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-    <StackPanel x:Name="Page" Margin="24,20,24,16" Background="{DynamicResource Bg}">
-      <DockPanel Margin="0,0,0,18" LastChildFill="True">
+  <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+    <!-- One below the other. In a big window the four cards stand to the right of everything else: Fit() in Panel.cs. -->
+    <Grid x:Name="Page" Margin="24,20,24,16" Background="{DynamicResource Bg}" LayoutTransform="{DynamicResource Zoom}">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Side" Width="0"/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition x:Name="ChatsRow" Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+      <DockPanel Margin="0,0,0,18">
         <CheckBox x:Name="On" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" AutomationProperties.Name="{DynamicResource S_Switch}"/>
+        <TextBlock DockPanel.Dock="Right" Text="{DynamicResource S_Pause}" Margin="0,0,12,1" VerticalAlignment="Center"/>
         <StackPanel>
-          <TextBlock x:Name="State" FontSize="22" FontWeight="SemiBold"/>
-          <TextBlock x:Name="StateNote" Style="{StaticResource Small}" Margin="0,3,20,0"/>
+          <TextBlock Text="{DynamicResource S_Name}" FontSize="22" FontWeight="SemiBold"/>
+          <TextBlock x:Name="State" Style="{StaticResource Small}" Margin="0,3,20,0"/>
         </StackPanel>
       </DockPanel>
 
-      <Border x:Name="WaitingCard" Style="{StaticResource Card}" Background="{DynamicResource Warm}" Visibility="Collapsed">
+      <Border x:Name="WaitingCard" Grid.Row="1" Style="{StaticResource Card}" Background="{DynamicResource Warm}" Visibility="Collapsed">
         <StackPanel x:Name="Waiting"/>
       </Border>
 
-      <Border Style="{StaticResource Card}">
+      <Border Grid.Row="2" Style="{StaticResource Card}">
         <StackPanel>
           <DockPanel Margin="0,-4,-10,0">
-            <Button x:Name="MoreChats" DockPanel.Dock="Right" Style="{StaticResource Flat}" Padding="10,4" Visibility="Collapsed"/>
-            <StackPanel x:Name="RowsLook" DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
-              <RadioButton x:Name="RowsLights" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsLights}" IsChecked="True"/>
-              <RadioButton x:Name="RowsFill" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsFill}"/>
+            <Button x:Name="MoreChats" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource Flat}" Padding="10,4" Visibility="Collapsed"/>
+            <StackPanel x:Name="RowsBar" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <CheckBox x:Name="RowsOn" Style="{StaticResource Tick}" Margin="0,3,8,3" VerticalAlignment="Center" ToolTip="{DynamicResource S_RowsNote}"><TextBlock Text="{DynamicResource S_Rows}"/></CheckBox>
+              <StackPanel x:Name="RowsLook" Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
+                <RadioButton x:Name="RowsLights" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsLights}" IsChecked="True"/>
+                <RadioButton x:Name="RowsFill" GroupName="RowsLook" Style="{StaticResource Tab}" Padding="10,3" Content="{DynamicResource S_RowsFill}"/>
+              </StackPanel>
             </StackPanel>
-            <CheckBox x:Name="RowsOn" DockPanel.Dock="Right" Style="{StaticResource Tick}" Margin="0,0,8,0" VerticalAlignment="Center" ToolTip="{DynamicResource S_RowsNote}"><TextBlock Text="{DynamicResource S_Rows}"/></CheckBox>
             <TextBlock Text="{DynamicResource S_BigChats}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
           <TextBlock x:Name="BigChatsNote" Style="{StaticResource Small}" Margin="0,2,0,10"/>
@@ -133,7 +166,7 @@
         </StackPanel>
       </Border>
 
-      <Grid>
+      <Grid x:Name="Cards" Grid.Row="3">
         <Grid.ColumnDefinitions><ColumnDefinition Width="1.12*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
@@ -184,18 +217,19 @@
               <RadioButton x:Name="TabWeek" GroupName="Period" Style="{StaticResource Tab}" Content="{DynamicResource S_Week}"/>
               <RadioButton x:Name="TabMonth" GroupName="Period" Style="{StaticResource Tab}" Content="{DynamicResource S_Month}"/>
             </StackPanel>
-            <UniformGrid Rows="1">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="1.3*"/><ColumnDefinition Width="1.05*"/></Grid.ColumnDefinitions>
               <StackPanel Background="Transparent" ToolTip="{DynamicResource S_MessagesNote}"><TextBlock x:Name="Messages" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Messages}"/></StackPanel>
-              <StackPanel Background="Transparent" ToolTip="{DynamicResource S_RequestsNote}"><TextBlock x:Name="Requests" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Requests}"/></StackPanel>
-              <StackPanel x:Name="TokensBox" Background="Transparent"><TextBlock x:Name="Tokens" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Tokens}"/></StackPanel>
-              <StackPanel Background="Transparent" ToolTip="{DynamicResource S_PricesNote}"><TextBlock x:Name="Cost" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Prices}"/></StackPanel>
-            </UniformGrid>
+              <StackPanel Grid.Column="1" Background="Transparent" ToolTip="{DynamicResource S_RequestsNote}"><TextBlock x:Name="Requests" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Requests}"/></StackPanel>
+              <StackPanel x:Name="TokensBox" Grid.Column="2" Background="Transparent"><TextBlock x:Name="Tokens" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Tokens}"/></StackPanel>
+              <StackPanel Grid.Column="3" Background="Transparent" ToolTip="{DynamicResource S_PricesNote}"><TextBlock x:Name="Cost" Style="{StaticResource Big}" Text="…"/><TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_Prices}"/></StackPanel>
+            </Grid>
             <DockPanel Margin="0,12,0,0" Background="Transparent" ToolTip="{DynamicResource S_PowerNote}">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_KwhPrice}" VerticalAlignment="Center"/>
-                <TextBox x:Name="KwhPrice" Width="48" Margin="8,0" Padding="4,2" MaxLength="7" TextAlignment="Center" BorderThickness="0"
+                <TextBox x:Name="KwhPrice" Width="48" Margin="8,0,4,0" Padding="4,2" MaxLength="7" TextAlignment="Center" BorderThickness="0"
                          Background="{DynamicResource Track}" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}" AutomationProperties.Name="{DynamicResource S_KwhPriceName}"/>
-                <TextBlock Style="{StaticResource Small}" Text="{DynamicResource S_PerKwh}" VerticalAlignment="Center"/>
+                <StackPanel x:Name="Currencies" Orientation="Horizontal" Margin="0,0,-7,0"/>
               </StackPanel>
               <TextBlock x:Name="Power" VerticalAlignment="Center" Text="…"/>
             </DockPanel>
@@ -204,7 +238,7 @@
         </Border>
       </Grid>
 
-      <TextBlock x:Name="Foot" Style="{StaticResource Small}" Margin="4,0,4,4"/>
-    </StackPanel>
+      <TextBlock x:Name="Foot" Grid.Row="4" Style="{StaticResource Small}" Margin="4,0,4,4"/>
+    </Grid>
   </ScrollViewer>
 </Window>

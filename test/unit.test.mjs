@@ -555,6 +555,11 @@ test('electricity: from tokens, also for weeks saved by earlier versions', () =>
 test('the price of a kilowatt-hour is optional', () => {
   assert.equal(P.cleanConfig({ kwhPrice: 5.2 }).kwhPrice, 5.2)
   for (const bad of [undefined, null, 0, -1, '5', NaN]) assert.equal(P.cleanConfig({ kwhPrice: bad }).kwhPrice, null)
+  assert.deepEqual([P.cleanConfig({}).currency, P.cleanConfig({}).kwhPrices], [null, {}])
+  // A price that was deleted stays deleted, it is not the same as one that was never entered.
+  const config = P.cleanConfig({ currency: 'EUR', kwhPrices: { EUR: null, USD: 0.2, RUB: 'five', GBP: -1 } })
+  assert.deepEqual([config.currency, config.kwhPrices], ['EUR', { EUR: null, USD: 0.2, RUB: null, GBP: null }])
+  for (const bad of [null, 5, 'x', []]) assert.equal(typeof P.cleanConfig({ kwhPrices: bad }).kwhPrices, 'object')
 })
 
 // --- Colors in the sidebar of the Claude app ---

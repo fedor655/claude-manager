@@ -1,7 +1,8 @@
 // The Claude Manager window: shows limits and spending, saves the pause settings.
 // It does not stop anything itself. Chats are held by the mod inside Claude Code, so the window can be closed.
 // The data comes from collect.mjs. To check the looks: --view data.json --shot picture.png [light|dark] [en|ru]
-// plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all.
+// plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all,
+// and --size 1920x1000 for the inside of a window of that size.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -28,7 +29,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Claude Manager")]
 [assembly: AssemblyProduct("Claude Manager")]
-[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.7.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 class LimitRow
@@ -81,6 +82,9 @@ partial class Panel
     string picked, pickedName;  // the chosen column: "day:start", "week:start" or "pace:limit"
     double pickedAt;            // the middle of a chosen column of the speed charts, which move with time
     Dictionary<string, object> pickedStats;
+    bool isBeside, isSettled;   // the cards stand to the right of the chats; the window has grown to its content
+    Currency currency = Currencies[0];
+    readonly Dictionary<string, object> prices = new Dictionary<string, object>(); // of a kilowatt-hour as they were entered, by currency
 
     TElement Find<TElement>(string name) where TElement : class { return (TElement)window.FindName(name); }
 
@@ -93,6 +97,7 @@ partial class Panel
     {
         window = (Window)LoadXaml("panel.xaml");
         window.Title = T("Claude Manager", "Менеджер Claude");
+        window.Resources["Zoom"] = new ScaleTransform(1, 1);
         ApplyTheme(theme);
         ApplyTexts();
         AddLimit("five_hour", T("5 hours", "5 часов"), new Thickness(0, 0, 0, 20));
@@ -115,12 +120,23 @@ partial class Panel
             Find<FrameworkElement>(part).MouseLeave += delegate { if (old.Contains(part)) Renew(part); };
         }
         Find<Button>("MoreChats").Click += delegate { isEveryChat = !isEveryChat; ShowBigChats(); };
-        Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
+        Find<TextBox>("KwhPrice").TextChanged += delegate { if (isLoading) return; prices[currency.Code] = KwhPrice(); ShowPeriod(); saveSoon.Stop(); saveSoon.Start(); };
+        foreach (var each in Currencies)
+        {
+            var c = each;
+            var pick = new RadioButton { GroupName = "Currency", Tag = c, Content = c.Sign, Style = (Style)window.Resources["Tab"], Padding = new Thickness(7, 2, 7, 3) };
+            AutomationProperties.SetName(pick, c.Code);
+            pick.Checked += delegate { currency = c; ShowKwhPrice(); if (isLoading) return; ShowPeriod(); Save(); };
+            Find<StackPanel>("Currencies").Children.Add(pick);
+        }
         OnToggle(Find<CheckBox>("RowsOn"), delegate { ShowRowsLook(); if (!isLoading) SwitchRows(Find<CheckBox>("RowsOn").IsChecked == true); });
         foreach (string name in new[] { "RowsLights", "RowsFill" }) Find<RadioButton>(name).Checked += delegate { if (!isLoading) Save(); }; // the lights notice by themselves
         OnToggle(Find<CheckBox>("On"), delegate { });
         saveSoon.Tick += delegate { saveSoon.Stop(); Save(); };
-        window.MaxHeight = SystemParameters.WorkArea.Height;
+        Find<ScrollViewer>("Scroll").MaxHeight = SystemParameters.WorkArea.Height - 40; // until it is known which screen it is on
+        Find<ScrollViewer>("Scroll").SizeChanged += delegate { Fit(); };
+        window.SizeChanged += delegate { Stay(); };
+        window.StateChanged += delegate { Stay(); };
         ShowState();
     }
 
@@ -128,7 +144,7 @@ partial class Panel
     {
         var texts = new[]
         {
-            "S_Switch", T("Pause is on", "Пауза включена"),
+            "S_Name", T("Claude Manager", "Менеджер Claude"), "S_Pause", T("Pause", "Пауза"), "S_Switch", T("Pause is on", "Пауза включена"),
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
             "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
             "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
@@ -142,9 +158,9 @@ partial class Panel
             "S_Messages", T("messages", "сообщений"), "S_MessagesNote", T("Messages that you sent.", "Сообщения, которые отправил ты."),
             "S_Requests", T("requests", "запросов"), "S_RequestsNote", T("Requests to Claude. Each step of its work is a separate request.", "Запросы к Claude. Каждый шаг его работы — отдельный запрос."),
             "S_Tokens", T("tokens", "токенов"),
-            "S_KwhPrice", T("price", "цена"), "S_KwhPriceName", T("Price of a kilowatt-hour", "Цена киловатт-часа"), "S_PerKwh", T("$ per kWh", "₽ за кВт·ч"),
-            "S_PowerNote", T("Electricity that data centers spent on your requests. It is not on your bill.\nA rough estimate from the tokens: Anthropic publishes no figures, the real one can be two to three times lower or two times higher.\nEnter your price of a kilowatt-hour to see what it would cost at home.",
-                "Электричество, которое дата-центры потратили на твои запросы. В твой счёт за свет оно не входит.\nГрубая оценка по токенам: Anthropic таких данных не публикует, на деле может быть в 2–3 раза меньше или вдвое больше.\nВпиши свою цену киловатт-часа, чтобы увидеть, сколько это стоило бы дома."),
+            "S_KwhPrice", T("1 kWh =", "1 кВт·ч ="), "S_KwhPriceName", T("Price of a kilowatt-hour", "Цена киловатт-часа"),
+            "S_PowerNote", T("Electricity that data centers spent on your requests. It is not on your bill.\nA rough estimate from the tokens: Anthropic publishes no figures, the real one can be two to three times lower or two times higher.\nThe price of a kilowatt-hour is a usual one for the chosen currency. Enter your own to see what it would cost at home.",
+                "Электричество, которое дата-центры потратили на твои запросы. В твой счёт за свет оно не входит.\nГрубая оценка по токенам: Anthropic таких данных не публикует, на деле может быть в 2–3 раза меньше или вдвое больше.\nЦена киловатт-часа — обычная для выбранной валюты. Впиши свою, чтобы увидеть, сколько это стоило бы дома."),
             "S_Prices", T("at API prices", "по ценам API"), "S_PricesNote", T("What this would cost at API prices. Your subscription is not charged for it.", "Столько это стоило бы по ценам API. С подписки эти деньги не списываются.")
         };
         for (int i = 0; i < texts.Length; i += 2) window.Resources[texts[i]] = texts[i + 1];
@@ -252,6 +268,48 @@ partial class Panel
         };
     }
 
+    // --- The size of the window ---
+
+    // A big window shows everything at once and as large as it fits: the cards move to the right of the chats, and the page is
+    // magnified. In a smaller one they stay below the chats at the usual size, and the page can be scrolled.
+    void Fit()
+    {
+        var scroll = Find<ScrollViewer>("Scroll");
+        double wide = scroll.ActualWidth, tall = scroll.ActualHeight;
+        double beside = Math.Min(wide / 1530, tall / 790), below = Math.Min(wide / 1060, tall / 1110); // what the page needs both ways
+        double zoom = Math.Floor(Math.Max(1, Math.Min(2.5, Math.Max(beside, below))) * 100) / 100;
+        if (zoom != ((ScaleTransform)window.Resources["Zoom"]).ScaleX) window.Resources["Zoom"] = new ScaleTransform(zoom, zoom);
+        // Afterwards, when the new heights are known.
+        window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate { if (view != null) ShowBigChats(); });
+        if (isBeside == (beside >= 1 && beside >= below)) return;
+        isBeside = !isBeside;
+        var one = new GridLength(1, GridUnitType.Star);
+        var cards = Find<Grid>("Cards");
+        Find<ColumnDefinition>("Side").Width = isBeside ? new GridLength(1.85, GridUnitType.Star) : new GridLength(0);
+        Find<RowDefinition>("ChatsRow").Height = isBeside ? one : GridLength.Auto;
+        foreach (var r in cards.RowDefinitions) r.Height = isBeside ? one : GridLength.Auto;
+        Grid.SetColumn(cards, isBeside ? 1 : 0);
+        Grid.SetRow(cards, isBeside ? 0 : 3);
+        Grid.SetRowSpan(cards, isBeside ? 5 : 1);
+        cards.Margin = new Thickness(isBeside ? 14 : 0, 0, 0, 0);
+        // The switch for the sidebar gets a line of its own there.
+        DockPanel.SetDock(Find<StackPanel>("RowsBar"), isBeside ? Dock.Bottom : Dock.Right);
+        Find<StackPanel>("RowsBar").Margin = new Thickness(0, isBeside ? 6 : 0, 0, 0);
+    }
+
+    // While the window grows with its content, it has to stay on its screen. Maximized or sized by hand it can have any height.
+    void Stay()
+    {
+        var scroll = Find<ScrollViewer>("Scroll");
+        IntPtr me = new WindowInteropHelper(window).Handle;
+        if (me == IntPtr.Zero || isShot) return;
+        if (window.WindowState != WindowState.Normal || window.SizeToContent != SizeToContent.Height) { scroll.MaxHeight = double.PositiveInfinity; return; }
+        Native.RECT place, work = Native.WorkArea(me);
+        scroll.MaxHeight = (work.Bottom - work.Top) * 96.0 / Native.GetDpiForWindow(me) - (window.ActualHeight - scroll.ActualHeight);
+        if (!isSettled && Native.GetWindowRect(me, out place) && place.Bottom > work.Bottom)
+            Native.SetWindowPos(me, IntPtr.Zero, place.Left, Math.Max(work.Top, work.Bottom - (place.Bottom - place.Top)), 0, 0, 0x1 | 0x4 | 0x10);
+    }
+
     // --- Data ---
 
     static Dictionary<string, object> Obj(object o) { return o as Dictionary<string, object> ?? new Dictionary<string, object>(); }
@@ -303,8 +361,42 @@ partial class Panel
 
     static string Money(double n) { return "$" + n.ToString(n < 100 ? "0.00" : "#,0", Culture); }
     static string Percent(double n) { return n.ToString("0.#", Culture) + "%"; }
+
+    // Usual: what a household pays for a kilowatt-hour in 2026 (EIA, Eurostat, Ofgem, for roubles only roughly).
+    class Currency { public string Code, Sign; public double Usual; }
+    static readonly Currency[] Currencies =
+    {
+        new Currency { Code = "USD", Sign = "$", Usual = 0.18 }, new Currency { Code = "EUR", Sign = "€", Usual = 0.28 },
+        new Currency { Code = "GBP", Sign = "£", Usual = 0.26 }, new Currency { Code = "RUB", Sign = "₽", Usual = 6 }
+    };
+
+    static string Cash(double n, Currency c)
+    {
+        bool isRouble = c.Code == "RUB";
+        string text = isRouble ? Amount(n) : n.ToString(n < 10 ? "0.00" : "#,0", Culture);
+        return isRouble || c.Code == "EUR" && isRussian ? text + "\u00A0" + c.Sign : c.Sign + text;
+    }
+
+    // Reads the currency and the prices from the settings. Until version 2.7 there was one price, in roubles or dollars by language.
+    static Currency ReadPrices(Dictionary<string, object> config, Dictionary<string, object> prices)
+    {
+        double? old = Num(Get(config, "kwhPrice"));
+        string code = Get(config, "currency") as string ?? (old.HasValue && Get(config, "lang") as string == "ru" ? "RUB" : "USD");
+        var currency = Array.Find(Currencies, c => c.Code == code) ?? Currencies[0];
+        prices.Clear();
+        if (old.HasValue) prices[currency.Code] = old;
+        foreach (var x in Obj(Get(config, "kwhPrices"))) prices[x.Key] = x.Value;
+        return currency;
+    }
+
+    // The price that was entered, null if it was deleted, and the usual one as long as nobody has entered anything.
+    static double? PriceOf(Dictionary<string, object> prices, Currency c)
+    {
+        object given;
+        return prices.TryGetValue(c.Code, out given) ? Num(given) : c.Usual;
+    }
     static string Whole(double n) { return Math.Round(n).ToString(Culture) + "%"; }
-    static string About(double n) { return "≈ " + Whole(n); }
+    static string About(double n) { return "≈\u00A0" + Whole(n); }
 
     // Picks the word form: 1 чат, 2 чата, 5 чатов; 1 chat, 2 chats.
     static string Form(int n, string one, string few, string many)
@@ -336,8 +428,8 @@ partial class Panel
                 r.Limit.Value = NumOr(Get(c, "limit"), 80);
                 ShowThreshold(r);
             }
-            double? price = Num(Get(config, "kwhPrice"));
-            Find<TextBox>("KwhPrice").Text = price.HasValue ? price.Value.ToString("0.###", Culture) : "";
+            var saved = ReadPrices(config, prices);
+            foreach (RadioButton pick in Find<StackPanel>("Currencies").Children) if (pick.Tag == saved) pick.IsChecked = true;
             isLoading = false;
             hasConfig = true;
         }
@@ -375,8 +467,8 @@ partial class Panel
         Renew("Pace");
         Renew("Bars");
         Renew("BigChats");
-        ShowWaiting();
         ShowPeriod(true);
+        if (!isSettled && Is(view, "isFresh")) window.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, (Action)delegate { isSettled = true; });
         Find<TextBlock>("Foot").Text = newest > 0
             ? NumOr(Get(view, "connected"), 0) == 0 ? T("Percentages are as of " + Moment(newest) + ".", "Проценты получены " + When(newest) + ".")
             : T("Percentages are as of " + Moment(newest) + ". Chats with the mod keep them up to date. You can close this window, the pause works without it.",
@@ -403,14 +495,17 @@ partial class Panel
         bool isOnlyFable = full.Count == 1 && full[0].Key == Fable;
         // Without a single chat that reports percentages the pause cannot work, and that must be impossible to miss.
         bool isBlind = on && active > 0 && view != null && NumOr(Get(view, "connected"), 0) == 0;
-        Find<TextBlock>("State").Text = isBlind ? T("Pause is on, but cannot work yet", "Пауза включена, но пока не работает") : on && active > 0 ? T("Pause is on", "Пауза включена") : T("Pause is off", "Пауза выключена");
-        Find<TextBlock>("State").SetResourceReference(TextBlock.ForegroundProperty, isBlind ? "Alert" : "Ink");
-        Find<TextBlock>("StateNote").Text = isBlind ? T("No open chat reports percentages. Open a new chat, or type /reload-plugins in one that is already open.", "Ни один открытый чат не передаёт проценты. Открой новый чат или набери /reload-plugins в любом из открытых.")
-            : !on ? T("Chats are never paused. You can still set the thresholds in advance.", "Чаты не останавливаются. Пороги можно выбрать заранее.")
-            : active == 0 ? T("No limit is being watched, so chats are never paused.", "Все лимиты сняты с контроля, поэтому чаты не останавливаются.")
+        var state = Find<TextBlock>("State");
+        var name = new Run(isBlind ? T("Pause is on, but cannot work yet.", "Пауза включена, но пока не работает.") : on && active > 0 ? T("Pause is on. ", "Пауза включена. ") : T("Pause is off. ", "Пауза выключена. ")) { FontWeight = FontWeights.SemiBold };
+        name.SetResourceReference(TextElement.ForegroundProperty, isBlind ? "Alert" : "Ink");
+        state.Inlines.Clear();
+        state.Inlines.Add(name);
+        if (!isBlind) state.Inlines.Add(new Run(!on ? T("Chats never stop. You can still set the thresholds in advance.", "Чаты не останавливаются. Пороги можно выбрать заранее.")
+            : active == 0 ? T("No limit is being watched, so chats never stop.", "Все лимиты сняты с контроля, поэтому чаты не останавливаются.")
             : isOnlyFable ? T("The Fable threshold is reached: Fable chats wait until " + Moment(until) + ", other chats keep working.", "Порог Fable уже достигнут: чаты на Fable стоят до сброса " + When(until) + ", остальные работают.")
             : full.Count > 0 ? T("The threshold is reached: chats wait until " + Moment(until) + ". Raise the threshold to continue sooner.", "Порог уже достигнут: чаты стоят до сброса " + When(until) + ". Чтобы продолжить раньше, подними порог.")
-            : T("Any chat stops at the threshold you set and resumes by itself after the reset.", "Любой чат остановится на выбранном пороге и сам продолжит после сброса лимита.");
+            : T("Any chat stops at the threshold you set and resumes by itself after the reset.", "Любой чат остановится на выбранном пороге и сам продолжит после сброса лимита.")));
+        ShowWaiting(isBlind);
     }
 
     // --- Speed ---
@@ -601,15 +696,23 @@ partial class Panel
         Put(box, t, 0, y - 8);
     }
 
-    void ShowWaiting()
+    static TextBlock Heading(string text) { return new TextBlock { Text = text, FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }; }
+
+    // The card that stands out: the pause cannot work, or it holds some chats right now.
+    void ShowWaiting(bool isBlind)
     {
-        var list = List(Get(view, "waiting"));
+        var list = view == null ? new ArrayList() : List(Get(view, "waiting"));
         var box = Find<StackPanel>("Waiting");
         box.Children.Clear();
-        Find<Border>("WaitingCard").Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Find<Border>("WaitingCard").Visibility = isBlind || list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (isBlind)
+        {
+            box.Children.Add(Heading(T("No open chat reports percentages", "Ни один открытый чат не передаёт проценты")));
+            box.Children.Add(new TextBlock { Margin = new Thickness(0, 6, 0, list.Count > 0 ? 14 : 0), TextWrapping = TextWrapping.Wrap, Text = T("The pause cannot work without them. Open a new chat, or type /reload-plugins in one that is already open.", "Без них пауза не сработает. Открой новый чат или набери /reload-plugins в любом из открытых.") });
+        }
         if (list.Count == 0) return;
         int n = list.Count;
-        box.Children.Add(new TextBlock { Text = T(n + Form(n, " chat is waiting", "", " chats are waiting"), Form(n, "Сейчас ждёт ", "Сейчас ждут ", "Сейчас ждут ") + n + Form(n, " чат", " чата", " чатов")), FontSize = 16, FontWeight = FontWeights.SemiBold });
+        box.Children.Add(Heading(T(n + Form(n, " chat is waiting", "", " chats are waiting"), Form(n, "Сейчас ждёт ", "Сейчас ждут ", "Сейчас ждут ") + n + Form(n, " чат", " чата", " чатов"))));
         foreach (object item in list)
         {
             var w = Obj(item);
@@ -622,7 +725,7 @@ partial class Panel
 
     // --- Chats that have cooled down ---
 
-    static string Fine(double percent) { return percent < 0.05 ? "< " + 0.1.ToString("0.0", Culture) + "%" : "≈ " + percent.ToString(percent < 9.95 ? "0.0" : "0", Culture) + "%"; }
+    static string Fine(double percent) { return percent < 0.05 ? "<\u00A0" + 0.1.ToString("0.0", Culture) + "%" : "≈\u00A0" + percent.ToString(percent < 9.95 ? "0.0" : "0", Culture) + "%"; }
 
     static string Ago(double ms)
     {
@@ -657,8 +760,10 @@ partial class Panel
         var start = Obj(Get(chats, "start"));
         note.Text = isNone ? T("None has more than 100K tokens.", "Больше 100 тыс. токенов пока ни в одном.") : T("On the right is how much of the 5-hour limit the first message will take.", "Справа — сколько лимита за 5 часов заберёт первое сообщение.")
             + (start.Count == 0 ? "" : T(" A new chat takes " + Price(start) + " plus explaining everything again.", " Новый чат: " + Price(start) + " плюс объяснения с нуля."));
+        int room = isBeside ? RoomForChats() : 0; // for both lists together
+        int mostWarm = isBeside ? Math.Max(room / 2, room - cold.Count) : Few, mostCold = isBeside ? Math.Max(room / 2, room - warm.Count) : Few;
         var more = Find<Button>("MoreChats");
-        more.Visibility = Math.Max(warm.Count, cold.Count) > Few ? Visibility.Visible : Visibility.Collapsed;
+        more.Visibility = warm.Count > mostWarm || cold.Count > mostCold ? Visibility.Visible : Visibility.Collapsed;
         more.Content = isEveryChat ? T("Show fewer", "Свернуть") : T("Show all", "Показать все");
 
         var week = Obj(Get(Obj(Get(view, "periods")), "seven_day"));
@@ -666,23 +771,41 @@ partial class Panel
         var box = Find<Grid>("BigChats");
         box.Children.Clear();
         box.ColumnDefinitions.Clear();
+        box.RowDefinitions.Clear();
         foreach (var part in new[] { warm, cold })
         {
             bool isLeft = part == warm;
-            var column = new StackPanel { Margin = new Thickness(isLeft ? 0 : 18, 0, isLeft ? 18 : 0, 0) };
+            var column = new StackPanel { Margin = isBeside ? new Thickness(0, isLeft ? 0 : 14, 0, 0) : new Thickness(isLeft ? 0 : 18, 0, isLeft ? 18 : 0, 0) };
             var name = new TextBlock { Margin = new Thickness(0, 0, 0, 3), FontWeight = FontWeights.SemiBold };
             var mark = new Run("■  ");
             mark.SetResourceReference(TextElement.ForegroundProperty, isLeft ? "Alert" : "Other");
             name.Inlines.Add(mark);
             name.Inlines.Add(new Run((isLeft ? T("Still warm: ", "Ещё тёплые: ") : T("Cooled down: ", "Остыли: ")) + part.Count));
             column.Children.Add(name);
-            int shown = Math.Min(part.Count, isEveryChat ? Many : Few);
+            int shown = Math.Min(part.Count, isEveryChat ? Many : isLeft ? mostWarm : mostCold);
             for (int i = 0; i < shown; i++) column.Children.Add(BigChatRow(part[i], usual));
             if (isEveryChat && part.Count > shown) column.Children.Add(Note(T("and " + (part.Count - shown) + " older ones", "и ещё " + (part.Count - shown) + Form(part.Count - shown, " более старый", " более старых", " более старых"))));
-            Grid.SetColumn(column, box.ColumnDefinitions.Count);
-            box.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            if (isBeside)
+            {
+                Grid.SetRow(column, box.RowDefinitions.Count);
+                box.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+            else
+            {
+                Grid.SetColumn(column, box.ColumnDefinitions.Count);
+                box.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
             box.Children.Add(column);
         }
+    }
+
+    // How many rows fit between the head and the foot of the page.
+    int RoomForChats()
+    {
+        const double Row = 24.7, Around = 200; // everything on that card that is not a chat
+        var rows = Find<Grid>("Page").RowDefinitions;
+        double zoom = ((ScaleTransform)window.Resources["Zoom"]).ScaleX, free = (Find<ScrollViewer>("Scroll").ActualHeight - 36) / zoom;
+        return Math.Max(8, (int)((free - rows[0].ActualHeight - rows[1].ActualHeight - rows[4].ActualHeight - Around) / Row));
     }
 
     // usual: what one request costs on average.
@@ -692,7 +815,7 @@ partial class Panel
         double coldAt = NumOr(Get(c, "coldAt"), 0);
         string tokens = Count(NumOr(Get(c, "tokens"), 0));
         var row = new Grid { Margin = new Thickness(0, 3, 0, 3), Background = Brushes.Transparent };
-        foreach (double width in new[] { 0.0, 76, 140, 62 }) row.ColumnDefinitions.Add(new ColumnDefinition { Width = width == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(width) });
+        foreach (double width in new[] { 0.0, 68, 132, 56 }) row.ColumnDefinitions.Add(new ColumnDefinition { Width = width == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(width) });
         var title = new TextBlock { Text = Title(Get(c, "title")), TextTrimming = TextTrimming.CharacterEllipsis };
         var size = Note(tokens);
         var state = Note(isCold ? T("cooled ", "остыл ") + Ago(coldAt) : T("warm until ", "тёплый до ") + Time(Local(coldAt)));
@@ -887,7 +1010,7 @@ partial class Panel
         var power = Find<TextBlock>("Power");
         power.Inlines.Clear();
         power.Inlines.Add(new Run(ready ? "≈ " + Amount(kwh) + T(" kWh", " кВт·ч") : "…") { FontWeight = FontWeights.SemiBold });
-        if (ready && rate.HasValue) power.Inlines.Add(new Run("  ≈ " + T("$" + Amount(kwh * rate.Value), Amount(kwh * rate.Value) + " ₽")));
+        if (ready && rate.HasValue) power.Inlines.Add(new Run("  ≈ " + Cash(kwh * rate.Value, currency)));
         if (isRefresh) Renew("Chats"); else ShowChats();
     }
 
@@ -913,6 +1036,15 @@ partial class Panel
         double n;
         string text = Find<TextBox>("KwhPrice").Text.Trim().Replace(',', '.');
         return double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) && n > 0 ? n : (double?)null;
+    }
+
+    void ShowKwhPrice()
+    {
+        bool was = isLoading;
+        double? price = PriceOf(prices, currency);
+        isLoading = true; // nobody has typed this
+        Find<TextBox>("KwhPrice").Text = price.HasValue ? price.Value.ToString("0.###", Culture) : "";
+        isLoading = was;
     }
 
     static TextBlock Note(string text)
@@ -958,7 +1090,8 @@ partial class Panel
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
         config["rows"] = Find<CheckBox>("RowsOn").IsChecked != true ? null : Find<RadioButton>("RowsFill").IsChecked == true ? "fill" : "lights";
-        if (KwhPrice().HasValue) config["kwhPrice"] = KwhPrice().Value;
+        config["currency"] = currency.Code;
+        config["kwhPrices"] = prices;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
         try
         {
@@ -1060,14 +1193,17 @@ partial class Panel
     void Shot(string file)
     {
         window.UpdateLayout();
-        var page = Find<StackPanel>("Page");
-        double w = page.ActualWidth + 48, h = page.ActualHeight + 36, scale = 1.5;
+        var scroll = Find<ScrollViewer>("Scroll");
+        bool isWhole = double.IsNaN(scroll.Width); // the whole page, or the inside of a window of a certain size
+        var page = isWhole ? Find<FrameworkElement>("Page") : scroll;
+        double w = page.ActualWidth + (isWhole ? 48 : 0), h = page.ActualHeight + (isWhole ? 36 : 0), scale = isWhole ? 1.5 : 1;
         var image = new RenderTargetBitmap((int)(w * scale), (int)(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        var at = VisualTreeHelper.GetOffset(page);
         var v = new DrawingVisual();
         using (var dc = v.RenderOpen())
         {
             dc.DrawRectangle((Brush)window.Resources["Bg"], null, new Rect(0, 0, w, h));
-            dc.DrawRectangle(new VisualBrush(page) { Stretch = Stretch.None }, null, new Rect(24, 20, page.ActualWidth, page.ActualHeight));
+            dc.DrawRectangle(new VisualBrush(page) { Stretch = Stretch.None, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(at.X, at.Y, page.ActualWidth, page.ActualHeight) }, null, new Rect(isWhole ? 24 : 0, isWhole ? 20 : 0, page.ActualWidth, page.ActualHeight));
         }
         image.Render(v);
         var png = new PngBitmapEncoder();
@@ -1082,6 +1218,18 @@ partial class Panel
         panel.window.ShowInTaskbar = false;
         panel.window.WindowStartupLocation = WindowStartupLocation.Manual;
         panel.window.Left = -4000;
+        if (options.ContainsKey("--size"))
+        {
+            // On a canvas the page can be larger than the screen.
+            var size = options["--size"].Split('x');
+            var scroll = panel.Find<ScrollViewer>("Scroll");
+            var canvas = new Canvas();
+            panel.window.Content = canvas;
+            canvas.Children.Add(scroll);
+            scroll.MaxHeight = double.PositiveInfinity;
+            scroll.Width = int.Parse(size[0]);
+            scroll.Height = int.Parse(size[1]);
+        }
         panel.window.Loaded += delegate
         {
             if (options.ContainsKey("--tab")) panel.tabs[options["--tab"]].IsChecked = true;

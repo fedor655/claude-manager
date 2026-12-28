@@ -49,7 +49,7 @@ const reading = {
   seven_day: { used: Math.round(used.seven), resetsAt: +reset, ...at },
   seven_day_fable: { used: Math.round(used.fable), resetsAt: +reset, ...at },
 }
-const config = cleanConfig({ on: true, kwhPrice: 0.17, five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 }, seven_day_fable: { on: true, limit: 90 } })
+const config = cleanConfig({ on: true, rows: 'lights', five_hour: { on: true, limit: 80 }, seven_day: { on: true, limit: 90 }, seven_day_fable: { on: true, limit: 90 } })
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-pause-demo-'))
 
 // The ends of a few transcripts, for the list of chats that have cooled down: minutes since the last request, thousands of tokens.

@@ -143,6 +143,7 @@ partial class Panel
         string pointed, tipShown = "";  // the row under the mouse, and what the tip depends on
         DateTime pointedAt, configAt;
         double? kwhPrice;
+        Currency currency = Currencies[0];
         bool isLight;
 
         static readonly Stopwatch Since = Stopwatch.StartNew();
@@ -189,7 +190,7 @@ partial class Panel
             Action tell = delegate
             {
                 show.Checked = !isHidden;
-                icon.Text = isHidden ? T("Lights are hidden, click to show them", "Огоньки скрыты, нажми, чтобы показать") : T("Click to hide the lights", "Нажми, чтобы скрыть огоньки");
+                icon.Text = T("Claude Manager: ", "Менеджер Claude: ") + (isHidden ? T("click to show the lights", "нажми, чтобы показать огоньки") : T("click to hide the lights", "нажми, чтобы скрыть огоньки"));
             };
             Action toggle = delegate
             {
@@ -216,10 +217,11 @@ partial class Panel
                 if (time == configAt) return;
                 string text = File.ReadAllText(ConfigPath, Encoding.UTF8);
                 configAt = time;
-                isFill = Regex.IsMatch(text, "\"rows\"\\s*:\\s*\"fill\"");
-                var price = Regex.Match(text, "\"kwhPrice\"\\s*:\\s*([0-9.]+)");
-                double n;
-                kwhPrice = price.Success && double.TryParse(price.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out n) ? n : (double?)null;
+                var config = Parse(text);
+                var prices = new Dictionary<string, object>();
+                isFill = Get(config, "rows") as string == "fill";
+                currency = ReadPrices(config, prices);
+                kwhPrice = PriceOf(prices, currency);
             }
             catch { }
         }
@@ -922,7 +924,7 @@ partial class Panel
             if (state == tipShown) return;
             tipShown = state;
             double scale = Native.GetDpiForWindow(look.Window) / 96.0, wide = Math.Max(262, Math.Min(330, row.Width / scale - Inset)); // no wider than the row: to the right of it the app shows a tip of its own
-            tip.Content = Card(c, look.Rows.Find(r => r.Key == key).SignWith(c), spent != null && spent.Key == key ? spent : null, now, kwhPrice, isLight, wide);
+            tip.Content = Card(c, look.Rows.Find(r => r.Key == key).SignWith(c), spent != null && spent.Key == key ? spent : null, now, kwhPrice, currency, isLight, wide);
             tip.UpdateLayout();
             Native.RECT size;
             Native.GetWindowRect(mine, out size);
@@ -937,7 +939,7 @@ partial class Panel
             return minutes < 60 ? minutes + T(" min", " мин") : minutes / 60 + T(" h", " ч") + (minutes % 60 > 0 ? " " + minutes % 60 + T(" min", " мин") : "");
         }
 
-        static Border Card(Chat c, Sign sign, Spent s, double now, double? kwhPrice, bool isLight, double wide)
+        static Border Card(Chat c, Sign sign, Spent s, double now, double? kwhPrice, Currency currency, bool isLight, double wide)
         {
             wide -= 2 * 12 + 2; // the padding and the frame
             var ink = new SolidColorBrush(isLight ? Color.FromRgb(35, 33, 30) : Color.FromRgb(241, 238, 232));
@@ -981,7 +983,7 @@ partial class Panel
 
             line(T("Spent in this chat", "Потрачено в чате"), s == null ? T("counting…", "считаю…") : Count(s.Tokens) + T(" tokens", " токенов"), true, 12);
             line(T("At API prices", "По ценам API"), s == null ? "" : "≈ " + Money(s.Cost), false, 3);
-            line(T("Electricity", "Электричество"), s == null ? "" : "≈ " + Amount(s.Kwh) + T(" kWh", " кВт·ч") + (kwhPrice.HasValue ? T(", $" + Amount(s.Kwh * kwhPrice.Value), ", " + Amount(s.Kwh * kwhPrice.Value) + " ₽") : ""), false, 3);
+            line(T("Electricity", "Электричество"), s == null ? "" : "≈ " + Amount(s.Kwh) + T(" kWh", " кВт·ч") + (kwhPrice.HasValue ? ", " + Cash(s.Kwh * kwhPrice.Value, currency) : ""), false, 3);
             line(T("Your messages", "Твоих сообщений"), s == null ? "" : Count(s.Messages), false, 3);
             line(T("Requests to Claude", "Запросов к Claude"), s == null ? "" : Count(s.Requests), false, 3);
             return new Border
@@ -1075,7 +1077,7 @@ partial class Panel
             };
             var signs = new[] { Sign.Running, Sign.None, Sign.Waiting, Sign.Error, Sign.Unread, Sign.None };
             const double Wide = 372, Tall = 34, Edge = 14, Zoom = 2;
-            var card = Card(list[1], signs[1], new Spent { Requests = 1840, Messages = 96, Tokens = 612e6, Cost = 214, Kwh = 38 }, now, isRussian ? 5 : 0.17, isLight, 330);
+            var card = Card(list[1], signs[1], new Spent { Requests = 1840, Messages = 96, Tokens = 612e6, Cost = 214, Kwh = 38 }, now, Currencies[0].Usual, Currencies[0], isLight, 330);
             card.Measure(new Size(600, 600));
             card.Arrange(new Rect(card.DesiredSize));
             double under = card.DesiredSize.Height + 10, all = Edge * 2 + list.Length * Tall + under;
@@ -1131,6 +1133,9 @@ partial class Panel
         [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr window, out int process);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int max);
         [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr window);
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Screen, Work; public int Flags; }
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, int otherwise);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr screen, ref MONITORINFO info);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, int which);
@@ -1150,6 +1155,14 @@ partial class Panel
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int id);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+
+        // The part of the screen that the taskbar leaves free, on the screen where the window is.
+        public static RECT WorkArea(IntPtr window)
+        {
+            var info = new MONITORINFO { Size = Marshal.SizeOf(typeof(MONITORINFO)) };
+            GetMonitorInfo(MonitorFromWindow(window, 2), ref info);
+            return info.Work;
+        }
 
         // A picture in memory, its lines from top to bottom.
         public static IntPtr CreateBitmap(IntPtr dc, int width, int height, out IntPtr bits)
