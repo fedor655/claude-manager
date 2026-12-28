@@ -77,7 +77,7 @@ It is an experiment, and there are limits:
 
 **The journal** writes itself while the window or at least one chat is open, and nothing in it is ever deleted. It begins with everything that is still known about the last month. **Journal** opens the folder with the tables, one for each month and one with the totals: speed in percent of the 5-hour limit, acceleration, percent of the weekly limits, messages, requests, tokens, dollars at API prices, kilowatt-hours, models and chats.
 
-**To tell your computers apart**, install Claude Manager on each of them, press **Devices…** and choose the same folder everywhere, for example one that you share in OneDrive. Give each computer a name there. A few minutes later every one of them shows what the others have spent, and it gets into the journals of all. Whatever is left belongs to phones, claude.ai and computers without Claude Manager.
+**To tell your computers apart**, install Claude Manager on each of them, press **Devices…** and choose the same folder everywhere, for example one that you share in OneDrive. Give each computer a name there. A few minutes later every one of them shows what the others have spent, and it gets into the journals of all. Whatever is left belongs to phones, claude.ai and computers without Claude Manager. So far this exchange has only been tried with made-up computers on one PC, see the [roadmap](#roadmap).
 
 Only numbers get into the shared folder: times, models and tokens. Titles of chats and texts stay on the computer they belong to. Each computer only writes its own files there, and computers with another Claude account are left out.
 
@@ -143,6 +143,17 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 | `src/view.mjs` | everything the window shows, as JSON |
 | `src/Panel.cs`, `src/*.xaml` | the window |
 | `src/Rows.cs`, `src/rows.mjs` | the state of the chats in the sidebar: drawing it, and what is in the chats |
+
+## Roadmap
+
+For later, nobody is working on it right now.
+
+**Several computers, for real.** The exchange through a shared folder is in the program, but it still has to prove itself between real computers:
+
+1. Try it with two computers and a folder shared in OneDrive, then with one in Google Drive.
+2. Make it easy to choose a folder that somebody else has shared. It can be a mere shortcut on your computer, and the present dialog only offers real folders.
+3. Warn if the chosen folder goes nowhere, for example when OneDrive is not installed any more and only its folder is left.
+4. Install without Git, and have a short text ready to send to the others.
 
 ## License
 
