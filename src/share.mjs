@@ -112,14 +112,48 @@ export function epochs(events, samples, anchor) {
   return out
 }
 
+// What other devices of the account have found out about the price of a percent: the largest value is again the closest to the
+// truth. reports: [{ parts: [{ from, prices: { limit: { model: dollars } } }] }], in the same form as this PC reports its own.
+const BEYOND = 20 // so many times more than what this PC has seen is a mistake
+export const report = parts => parts.map(p => ({ from: Number.isFinite(p.from) ? p.from : 0, prices: Object.fromEntries(Object.entries(p.prices).map(([w, x]) => [w, x.prices])) }))
+export function learn(parts, reports) {
+  parts.forEach((part, i) => {
+    const end = parts[i + 1]?.from ?? Infinity
+    for (const r of reports) {
+      const theirs = (Array.isArray(r.parts) ? r.parts : []).findLast(p => p?.from < end - 6 * HOUR) // the same size of the limits
+      for (const w of Object.keys(part.prices)) {
+        const own = part.prices[w]
+        for (const [model, price] of Object.entries(theirs?.prices?.[w] ?? {})) {
+          if (typeof price !== 'number' || !(price > (own.prices[model] ?? 0)) || price > (own.prices[model] ?? own.any ?? Infinity) * BEYOND) continue
+          own.prices[model] = price
+          own.any = Math.max(own.any ?? 0, price)
+        }
+      }
+    }
+  })
+  return parts
+}
+
+// Dollars -> percent of a limit: (time, model, dollars) => percent. Without any calibration -> null.
+export function measure(parts, w) {
+  if (!parts?.some(p => p.prices[w].any)) return null
+  const fallback = parts.findLast(p => p.prices[w].any).prices[w]
+  return (t, model, value) => {
+    const own = parts.findLast(p => t >= p.from).prices[w], use = own.any ? own : fallback
+    return value / (use.prices[model] ?? use.any)
+  }
+}
+
 // How many percent of a limit each local request took. Without any calibration -> null.
 export function percents(events, parts, w) {
-  if (!parts.some(p => p.prices[w].any)) return null
-  const fallback = parts.findLast(p => p.prices[w].any).prices[w]
-  return charges(events, w).map(c => {
-    const own = parts.findLast(p => c.t >= p.from).prices[w], use = own.any ? own : fallback
-    return { t: c.t, percent: c.value / (use.prices[c.model] ?? use.any) }
-  })
+  const percent = measure(parts, w)
+  return percent && charges(events, w).map(c => ({ t: c.t, model: c.model, percent: percent(c.t, c.model, c.value) }))
+}
+
+// The same for lines of a journal, which know the dollars of an hour. Lines that are too old to be measured stay as they are.
+export function measured(rows, parts, since) {
+  const of = Object.keys(LENGTH_MS).map(w => [w, measure(parts, w)]).filter(([, f]) => f)
+  return !of.length ? rows : rows.map(r => (r.model === undefined || r.hour < since ? r : { ...r, ...Object.fromEntries(of.map(([w, f]) => [w, applies(w, r.model) ? f(r.hour, r.model, r.cost * weight(r.hour)) : 0])) }))
 }
 
 const total = (list, from, to) => list.reduce((a, c) => (c.t >= from && c.t < to ? a + c.percent : a), 0)
@@ -190,38 +224,66 @@ function steps(samples, w, spent, anchor) {
 // last reading. Each bar is the percent spent in that hour or day. change: how much faster it was than the one before.
 const PACE = { five_hour: { size: HOUR, count: 24 }, seven_day: { size: DAY, count: 14 }, seven_day_fable: { size: DAY, count: 14 } }
 const STALE = { five_hour: HOUR / 3, seven_day: 6 * HOUR, seven_day_fable: 6 * HOUR }
-export function pace({ list, samples, w, anchor, now }) {
-  const spent = sums(list ?? []), all = steps(samples, w, spent, anchor), { size, count } = PACE[w]
-  if (!all.length) return { size, bars: [], speed: null }
-  const end = all.at(-1).to, bars = []
-  for (let i = 0; i <= count && end - (i + 1) * size >= all[0].from; i++) bars.unshift({ from: end - (i + 1) * size, to: end - i * size, total: 0, unsure: 0 })
+
+// Puts the growth of a limit into hours or days: [{ from, to }] in order. known: who spent how much and when, as sums().
+// Within a step the known spending goes where its requests were, but never more than the growth. The rest is spread evenly.
+// Adds to each of them total, by: { who: percent }, together never more than the total, and unsure: what was spread over
+// more than its length.
+function spread(all, slots, known) {
+  const spent = together(known)
+  for (const b of slots) Object.assign(b, { total: 0, unsure: 0 })
+  let first = 0
   for (const s of all) {
-    if (s.to <= (bars[0]?.from ?? end)) continue
-    // Within a step this PC's part goes where its requests were, the rest is spread evenly.
+    while (first < slots.length && slots[first].to <= s.from) first++
     const own = spent(s.from, s.to), part = own > s.growth ? s.growth / own : 1, rest = Math.max(0, s.growth - own)
-    for (const b of bars) {
-      const from = Math.max(b.from, s.from), to = Math.min(b.to, s.to)
-      if (to <= from) continue
-      const even = rest * (to - from) / (s.to - s.from)
+    for (let i = first; i < slots.length && slots[i].from < s.to; i++) {
+      const b = slots[i], from = Math.max(b.from, s.from), to = Math.min(b.to, s.to), even = rest * (to - from) / (s.to - s.from)
       b.total += spent(from, to) * part + even
-      if (s.to - s.from > size) b.unsure += even
+      if (s.to - s.from > b.to - b.from) b.unsure += even
     }
   }
+  for (const b of slots) {
+    const own = spent(b.from, b.to), kept = own > b.total ? b.total / own : 1
+    b.by = Object.fromEntries(Object.entries(known).map(([k, f]) => [k, f(b.from, b.to) * kept]))
+  }
+  return slots
+}
+const together = known => (from, to) => Object.values(known).reduce((a, f) => a + f(from, to), 0)
+
+// The growth of a limit in every hour from the first reading on, for the journal. lists: { who: what they spent }.
+export function hourly({ lists, samples, w, anchor }) {
+  const known = Object.fromEntries(Object.entries(lists).map(([k, l]) => [k, sums(l)]))
+  const all = steps(samples, w, together(known), anchor), slots = []
+  if (!all.length) return slots
+  for (let from = Math.floor(all[0].from / HOUR) * HOUR; from < all.at(-1).to; from += HOUR) slots.push({ from, to: from + HOUR })
+  return spread(all, slots, known)
+}
+
+// more: what other known devices spent, { device: list }.
+export function pace({ list, samples, w, anchor, now, more = {} }) {
+  const known = { local: sums(list ?? []), ...Object.fromEntries(Object.entries(more).map(([k, l]) => [k, sums(l)])) }
+  const all = steps(samples, w, together(known), anchor), { size, count } = PACE[w]
+  if (!all.length) return { size, bars: [], speed: null }
+  const end = all.at(-1).to, bars = []
+  for (let i = 0; i <= count && end - (i + 1) * size >= all[0].from; i++) bars.unshift({ from: end - (i + 1) * size, to: end - i * size })
+  spread(all, bars, known)
   const last = bars.at(-1), covered = end - all[0].from
   const speed = now - end > STALE[w] ? null : last ? last.total / (size / HOUR) : covered >= size / 6 ? all.reduce((a, s) => a + s.growth, 0) / (covered / HOUR) : null
   return {
     size, speed,
     bars: bars.map((b, i) => {
-      const local = list && Math.min(spent(b.from, b.to), b.total), others = b.total - local
-      return { from: b.from, to: b.to, local, others, change: i ? b.total - bars[i - 1].total : null, isRough: others >= 1 && b.unsure > others / 2 }
+      const { local, ...devices } = b.by, others = b.total - Object.values(b.by).reduce((x, y) => x + y, 0)
+      return { from: b.from, to: b.to, local: list && local, others, ...(Object.keys(more).length ? { devices } : {}), change: i ? b.total - bars[i - 1].total : null, isRough: others >= 1 && b.unsure > others / 2 }
     }).slice(-count),
   }
 }
 
 // How a weekly limit was spent day by day: this PC and other devices, in percent of the limit.
 // used and usedAt: the latest reading, for the current week only. What others spent after it is unknown, so we stop there.
-export function weekHistory({ list, samples, from, to, now, used = null, usedAt = null }) {
-  const end = used === null ? Math.min(to, now) : Math.max(from, Math.min(usedAt ?? from, now)), own = list.filter(c => c.t >= from && c.t < end)
+// more: what other known devices spent, { device: list }.
+export function weekHistory({ list, samples, from, to, now, used = null, usedAt = null, more = {} }) {
+  const end = used === null ? Math.min(to, now) : Math.max(from, Math.min(usedAt ?? from, now))
+  const lists = Object.fromEntries(Object.entries({ local: list, ...more }).map(([k, l]) => [k, l.filter(c => c.t >= from && c.t < end)])), own = Object.values(lists).flat()
   const steps = [], resets = []
   let prev = { t: from, v: 0 }
   const add = (t, v) => {
@@ -240,7 +302,7 @@ export function weekHistory({ list, samples, from, to, now, used = null, usedAt 
   for (const d = new Date(from); +d < to; ) {
     const begin = +d
     d.setHours(24, 0, 0, 0)
-    days.push({ from: begin, to: Math.min(+d, to), local: total(own, begin, +d), others: 0, unsure: 0 })
+    days.push({ from: begin, to: Math.min(+d, to), by: Object.fromEntries(Object.entries(lists).map(([k, l]) => [k, total(l, begin, +d)])), others: 0, unsure: 0 })
   }
   // Growth that local spending does not explain is spread evenly over the time between two readings.
   for (const s of steps) {
@@ -253,14 +315,16 @@ export function weekHistory({ list, samples, from, to, now, used = null, usedAt 
   }
   // Errors can push a day below zero, so the sum is scaled back to what the account reported.
   const all = steps.reduce((a, s) => a + s.growth, 0)
-  const local = days.reduce((a, d) => a + d.local, 0), mine = Math.min(local, all)
+  const known = days.reduce((a, d) => a + Object.values(d.by).reduce((x, y) => x + y, 0), 0), kept = known ? Math.min(known, all) / known : 0
   const others = days.reduce((a, d) => a + Math.max(0, d.others), 0)
+  const scaled = by => { const { local, ...devices } = Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v * kept])); return Object.keys(more).length ? { local, devices } : { local } }
+  const sumBy = Object.fromEntries(Object.keys(lists).map(k => [k, days.reduce((a, d) => a + d.by[k], 0)]))
   return {
-    from, to, total: all, local: mine, resets,
+    from, to, total: all, ...scaled(sumBy), resets,
     lastAt: now > to && prev.v < 97 && to - lastAt > 12 * HOUR ? lastAt : null, // what others spent later is unknown
     days: days.map(d => {
-      const theirs = others ? Math.max(0, d.others) * (all - mine) / others : 0
-      return { from: d.from, to: d.to, isFuture: d.from > now, local: local ? d.local * mine / local : 0, others: theirs, isRough: theirs >= 1 && d.unsure > d.others / 2 }
+      const theirs = others ? Math.max(0, d.others) * (all - known * kept) / others : 0
+      return { from: d.from, to: d.to, isFuture: d.from > now, ...scaled(d.by), others: theirs, isRough: theirs >= 1 && d.unsure > d.others / 2 }
     }),
   }
 }

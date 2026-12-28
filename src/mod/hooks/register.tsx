@@ -3,7 +3,8 @@
 //  2) now and then it asks the Claude app for its summary, the only place that reports the weekly Fable limit;
 //  3) before the next request to the model it waits if usage has reached the chosen threshold;
 //  4) every minute it reports that this chat is covered, and sees to it that the percentages do not get old;
-//  5) when a big chat drops out of the prompt cache, it says above the prompt what the next message will cost.
+//  5) when a big chat drops out of the prompt cache, it says above the prompt what the next message will cost;
+//  6) while no window is open, one of the chats keeps the journal going.
 // Chats that were open before the installation do not have the mod, guard.mjs covers them.
 // The rules are in policy.mjs, settings and readings are in ~/.claude/limit-pause.
 import { atom, read, update } from 'claude-code'
@@ -33,6 +34,7 @@ const BEAT = 60_000
 const WANTED_FOR = 180_000 // the guard and the window touch the file "wanted" while they need fresh percentages
 const RECENT_FOR = 26 * 3600_000 // readings kept for the charts of speed
 const RECENT_STEP = 300_000
+const JOURNAL = 600_000 // so old may the journal get while no window is open
 
 let skipUntil = 0 // "Continue this chat": the chat does not wait until this time
 let waiting = 0 // how many requests of this chat are waiting now, the main one and subagents
@@ -242,9 +244,25 @@ async function report($: EngineInterface): Promise<number> {
   return now
 }
 
+// The journal of what was spent is written by the window or, while none is open, by one of the chats: it starts the same
+// program without a window. The time of the file "at" tells the others that somebody has taken care of it.
+async function keepJournal($: EngineInterface, now: number): Promise<void> {
+  const home = folder($)
+  const at = await $.fs.stat(`${home}/journal/at`).then(s => s.mtimeMs, () => 0)
+  if (now - at < JOURNAL) return
+  try {
+    await $.fs.write(`${home}/journal/at`, '')
+    const node = (await $.fs.read(`${home}/node.txt`)).trim()
+    await $.process.run([node, `${home}/collect.mjs`, '--journal'], { timeoutMs: 120_000 })
+  } catch (error) {
+    $.ui.log(`journal: ${String(error)}`, { to: 'debug' })
+  }
+}
+
 // Even if nobody waits for percentages, the charts need a few readings an hour: other devices may be working.
 async function beat($: EngineInterface): Promise<void> {
   const now = await report($)
+  void keepJournal($, now)
   const wantedAt = await $.fs.stat(`${folder($)}/wanted`).then(s => s.mtimeMs, () => 0)
   await askApp($, now - wantedAt < WANTED_FOR ? ASK_ON_PAUSE : ASK_USUALLY)
 }

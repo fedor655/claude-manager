@@ -27,6 +27,8 @@ export function cleanConfig(raw) {
     // Of a kilowatt-hour, by currency. kwhPrice is from before version 2.7, when there was only one.
     currency: typeof raw?.currency === 'string' ? raw.currency : null, kwhPrice: price(raw?.kwhPrice),
     kwhPrices: Object.fromEntries(Object.entries(raw?.kwhPrices ?? {}).map(([code, v]) => [code, price(v)])),
+    // How this PC is called in the journal, and the folder where the devices of the account put their journals.
+    device: typeof raw?.device === 'string' && raw.device.trim() ? raw.device.trim() : null, shared: typeof raw?.shared === 'string' && raw.shared.trim() ? raw.shared.trim() : null,
   }
   for (const w of WINDOWS) {
     const given = raw?.[w]

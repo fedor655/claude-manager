@@ -18,7 +18,7 @@ $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 if (-not (Test-Path "$net\csc.exe")) { throw "The C# compiler that comes with Windows was not found in $net." }
 
 # The window
-New-Item -ItemType Directory -Force $app, (Join-Path $app 'waiting') | Out-Null
+New-Item -ItemType Directory -Force $app, (Join-Path $app 'waiting'), (Join-Path $app 'journal') | Out-Null
 $build = Join-Path ([IO.Path]::GetTempPath()) ("limit-pause-" + [guid]::NewGuid().ToString('N') + '.exe')
 & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 "/out:$build" "/win32icon:$src\icon.ico" "/win32manifest:$src\app.manifest" `
     "/resource:$src\panel.xaml,panel.xaml" "/resource:$src\limit.xaml,limit.xaml" `
@@ -31,7 +31,7 @@ $wasShown = [Threading.EventWaitHandle]::TryOpenExisting('LimitPauseRowsStop', [
 if ($wasShown) { [void]$stop.Set(); $stop.Dispose(); Get-Process LimitPause -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and -not $_.MainWindowTitle } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }
 try { Copy-Item $build $exe -Force } catch { throw "Close the Claude Manager window and run this script again. ($($_.Exception.Message))" } finally { Remove-Item $build -Force -Confirm:$false }
 
-foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
+foreach ($f in 'policy.mjs', 'usage.mjs', 'share.mjs', 'chats.mjs', 'journal.mjs', 'rows.mjs', 'view.mjs', 'collect.mjs', 'guard.mjs', 'settings.mjs') { Copy-Item (Join-Path $src $f) $app -Force }
 Copy-Item (Join-Path $src 'icon.ico') (Join-Path $app 'claude-manager.ico') -Force
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $app 'node.txt'), $node, $utf8)

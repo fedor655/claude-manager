@@ -76,7 +76,7 @@ test('the mod notices by itself that the chat has cooled down and reports it to 
     throw new Error('no such file')
   })
   on('fs.write', (_, e) => {
-    files[e.path.replace(/\\/g, '/').replace(/^.*limit-pause\//, '')] = String(e.content ?? e.text)
+    files[e.path.replace(/\\/g, '/').replace(/^.*limit-pause\//, '')] = String(e.text)
     return { value: undefined }
   })
   on('fs.rename', () => ({ value: undefined }))

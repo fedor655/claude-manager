@@ -13,6 +13,7 @@ import * as S from '../src/share.mjs'
 import * as V from '../src/view.mjs'
 import * as G from '../src/settings.mjs'
 import * as C from '../src/chats.mjs'
+import * as J from '../src/journal.mjs'
 import * as R from '../src/rows.mjs'
 
 const H = 3600e3, DAY = 24 * H, T = Date.parse('2026-12-23T08:00:00Z')
@@ -664,4 +665,92 @@ test('the feeder answers about the rows, notices changes and ends with its input
   assert.equal(await ended, 0)
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'claude', 'limit-pause', 'stats', 'spent.json'), 'utf8'))[0][0], CHAT, 'what was counted is saved')
   fs.rmSync(home, { recursive: true, force: true })
+})
+
+// --- The journal ---
+
+const chatty = (t, tokens, sid = 's1', model = 'claude-opus-5-6') => ({ kind: 'q', t, id: 'r' + t + sid, model, sid, in: 0, out: 0, read: 0, w5: 0, w1h: tokens, fast: false })
+const priceAll = (dollars, from = -Infinity) => [{ from, prices: Object.fromEntries(P.WINDOWS.map(w => [w, { prices: { 'claude-opus-5-6': dollars[w] ?? 1 }, any: dollars[w] ?? 1 }])) }]
+const DEAR = { five_hour: 1, seven_day: 8, seven_day_fable: 4 } // dollars for a percent
+const LATE = Date.parse('2027-02-10T12:00:00Z') // no promotion
+function folders(names) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'journal '))
+  return { root, shared: fs.mkdirSync(path.join(root, 'shared'), { recursive: true }), ...Object.fromEntries(names.map(n => [n, path.join(root, n)])) }
+}
+
+test('the journal: lines survive the trip to a file, and foreign files are not trusted', () => {
+  const used = { hour: LATE, model: 'claude-opus-5-6', requests: 3, messages: 1, in: 10, out: 20, read: 30, w5: 40, w1h: 50, cost: 1.2346, five_hour: 2.5, seven_day: 0.3125, seven_day_fable: 0 }
+  const grown = { hour: LATE, five_hour: 7, seven_day: null, seven_day_fable: 0.5, isRough: true }
+  assert.deepEqual([J.decodeRow(J.encodeRow(used)), J.decodeRow(J.encodeRow(grown))], [used, grown])
+  for (const bad of ['', 'u', 'u\tyesterday\tm' + '\t1'.repeat(11), 'a\t2027-02-10T12:30\t1\t1\t1\t0', 'x\t2027-02-10T12:00\t1\t1\t1\t0', 'u\t2027-02-10T12:00\tm\t1']) assert.equal(J.decodeRow(bad), null, bad)
+  const odd = J.decodeRow('u\t2027-02-10T12:00\tm' + '\t-5'.repeat(6) + '\tNaN\tInfinity\tx\t1e999\t')
+  assert.ok(Object.entries(odd).every(([k, v]) => k === 'model' || Number.isFinite(v) && v >= 0))
+})
+test('the journal: hours of this device, in tokens, dollars and percent', () => {
+  const events = [chatty(LATE + 60e3, 1e6), chatty(LATE + 50 * 60e3, 0.5e6), chatty(LATE + H, 2e6), { ...chatty(LATE + 5, 0), kind: 'm', model: '' }]
+  const rows = J.linesOf({ events, parts: priceAll(DEAR), samples: [], anchor: LATE + 3 * DAY }).filter(r => r.model !== undefined)
+  assert.deepEqual(rows.map(r => [(r.hour - LATE) / H, r.requests, r.messages, r.w1h, r.cost, r.five_hour, r.seven_day]), [[0, 2, 0, 1.5e6, 12, 12, 1.5], [1, 1, 0, 2e6, 16, 16, 2], [0, 0, 1, 0, 0, 0, 0]])
+  assert.deepEqual(J.linesOf({ events, parts: null, samples: [], anchor: null }).map(r => r.five_hour), [0, 0, 0], 'dollars and tokens count even before the limits are calibrated')
+})
+test('the journal: nothing that was written is lost when transcripts and readings disappear', () => {
+  const line = (hour, out, more) => ({ hour, model: 'm', requests: 1, messages: 0, out, ...more }), grown = (hour, five_hour) => ({ hour, five_hour, seven_day: 0, seven_day_fable: 0 })
+  const old = [line(LATE - 40 * DAY, 5), line(LATE - H, 5), grown(LATE - 40 * DAY, 9), grown(LATE - 2 * DAY, 9), grown(LATE - H, 9)]
+  const next = J.join(old, [line(LATE - H, 3), line(LATE, 7), grown(LATE - 2 * DAY, 1), grown(LATE - H, 12)], LATE)
+  assert.deepEqual(next.map(r => [(r.hour - LATE) / H, r.model ?? 'all', r.out ?? r.five_hour]), [[-960, 'all', 9], [-960, 'm', 5], [-48, 'all', 9], [-1, 'all', 12], [-1, 'm', 5], [0, 'm', 7]])
+})
+test('the journal: devices that share a folder see each other, and nothing but numbers gets there', () => {
+  const at = folders(['one', 'two', 'three']), now = LATE + 2 * H, shared = path.join(at.root, 'shared')
+  const run = (dir, device, events, account = 'aaaa1111', when = now) => {
+    const config = P.cleanConfig({ device, shared }), book = J.open({ data: dir, config, account, now: when, memory: {} }), parts = priceAll(DEAR)
+    J.weigh(book, parts, when)
+    J.write(book, { events, titles: { s1: 'Secret plan', s2: 'Other secret' }, parts, samples: [], anchor: LATE + DAY, now: when, isAll: true })
+    return book
+  }
+  run(at.two, 'Laptop', [chatty(LATE, 1e6, 's2')])
+  run(at.three, 'Of another account', [chatty(LATE, 9e6)], 'bbbb2222')
+  const book = run(at.one, 'Desk', [chatty(LATE, 2e6), chatty(LATE + H, 1e6)])
+  assert.deepEqual([book.name, book.devices.map(d => d.name)], ['Desk', ['Laptop']])
+  const laptop = book.devices[0]
+  assert.deepEqual([J.totals(laptop.rows, LATE, LATE + H).cost, J.totals(laptop.rows, LATE + H).cost], [8, 0])
+  near(laptop.lists.five_hour.reduce((a, c) => a + c.percent, 0), 8, 1e-9, 'dollars of the other device in percent')
+  const texts = fs.readdirSync(shared).map(f => fs.readFileSync(path.join(shared, f), 'utf8')).join()
+  assert.ok(!/secret/i.test(texts) && !fs.readdirSync(shared).some(f => /chats/.test(f)))
+  // A copy of the folder on another computer must not write into the files of the first one.
+  fs.writeFileSync(path.join(at.one, 'journal/data/device.json'), JSON.stringify({ id: book.id, host: 'another PC' }))
+  assert.notEqual(J.open({ data: at.one, config: P.cleanConfig({}), now, memory: {} }).id, book.id)
+  assert.equal(J.open({ data: at.one, config: P.cleanConfig({ shared: path.join(at.root, 'gone') }), now, memory: {} }).isLost, true)
+  fs.rmSync(at.root, { recursive: true, force: true })
+})
+test('the journal: broken files of other devices do no harm', () => {
+  const at = folders(['one']), shared = path.join(at.root, 'shared')
+  for (const [n, text] of [['12345678.json', '{'], ['22345678.json', '[]'], ['32345678.json', JSON.stringify({ id: 'other', time: 1 })], ['42345678.json', JSON.stringify({ id: '42345678', time: LATE, name: 'x'.repeat(500) + '\n', parts: 'none' })], ['42345678 2027-02.tsv', 'rubbish\n\u0000\nu\t1\t2\n'], ['notes.txt', 'hello']]) fs.writeFileSync(path.join(shared, n), text)
+  const book = J.open({ data: at.one, config: P.cleanConfig({ shared }), now: LATE, memory: {} })
+  assert.deepEqual(book.devices.map(d => [d.id, d.name.length, d.rows.length]), [['42345678', 40, 0]])
+  J.weigh(book, S.learn(priceAll(DEAR), book.devices), LATE)
+  assert.deepEqual(J.byMonth(book, LATE), [])
+  fs.rmSync(at.root, { recursive: true, force: true })
+})
+test('the journal: a percent is measured best by the device that worked alone', () => {
+  const mine = priceAll({ ...DEAR, five_hour: 0.2 }), theirs = S.report(priceAll(DEAR))
+  assert.equal(S.learn(mine, [{ parts: theirs }])[0].prices.five_hour.prices['claude-opus-5-6'], 1)
+  assert.equal(S.learn(priceAll({ five_hour: 2 }), [{ parts: theirs }])[0].prices.five_hour.any, 2, 'a smaller one says nothing')
+  assert.equal(S.learn(priceAll(DEAR), [{ parts: S.report(priceAll({ five_hour: 500 })) }])[0].prices.five_hour.any, 1, 'nonsense is ignored')
+  assert.equal(S.learn(priceAll(DEAR), [{ parts: [{ from: 'x', prices: { five_hour: { 'claude-opus-5-6': '9' } } }] }, {}])[0].prices.five_hour.any, 1)
+  const changed = [...priceAll({ five_hour: 1 }), ...priceAll({ five_hour: 4 }, LATE)], early = S.learn(priceAll({ five_hour: 0.5 }, -Infinity).concat(priceAll({ five_hour: 3 }, LATE + 60e3)), [{ parts: S.report(changed) }])
+  assert.deepEqual(early.map(p => p.prices.five_hour.any), [1, 4], 'each size of the limit is compared with the same one')
+})
+test('the journal: who spent how much in a month, and the hours add up to it', () => {
+  const rows = [], used = (hour, five, week) => rows.push({ hour, model: 'm', requests: 1, messages: 1, in: 0, out: 10, read: 0, w5: 0, w1h: 0, cost: 1, five_hour: five, seven_day: week, seven_day_fable: 0 })
+  const grown = (hour, five, week, isRough = false) => rows.push({ hour, five_hour: five, seven_day: week, seven_day_fable: 0, isRough })
+  for (let h = 0; h < 48; h++) { const t = LATE + h * H; used(t, 5, 0.5); grown(t, h % 2 ? 3 : 11, h % 2 ? 0 : 1.5) } // the percentages come late: 14 in two hours, 10 of them are ours
+  const other = { id: 'b', name: 'Laptop', rows: [{ ...rows[0], five_hour: 1, seven_day: 0.1 }, { hour: LATE, five_hour: 50, seven_day: 5, seven_day_fable: 0, isRough: false }] }
+  const book = { id: 'a', name: 'Desk', rows, devices: [other], folder: '', dir: '' }, [m] = J.byMonth(book, LATE + 3 * DAY)
+  near(m.total, 24 * 1.5, 1e-9, 'what the account reported'); near(m.local, 24, 1e-9); near(m.devices.b, 0.1, 1e-9); near(m.others, 24 * 1.5 - 24 - 0.1, 1e-9, 'everybody else')
+  assert.deepEqual([m.stats.requests, m.stats.devices.b.requests, m.isNow], [48, 1, true])
+  const files = J.tables(book, { lang: 'en', chats: () => [{ hour: LATE, title: '=cmd|x', cost: 1 }] }), hourly = files['Journal 2027-02.csv'].split('\r\n').slice(1, -1).map(l => l.split(','))
+  const sum = who => hourly.filter(r => r[2] === who).reduce((a, r) => a + +r[5], 0)
+  near(sum('Desk'), m.local, 0.2); near(sum('others'), m.others, 0.3, 'the rows of the others add up to the month')
+  assert.match(files['Totals by month.csv'], /February 2027,Desk,24,66\.7,48,48,480,48,/)
+  assert.ok(files['Journal 2027-02.csv'].includes("'=cmd|x 100%"), 'a title must not become a formula')
+  assert.match(J.tables(book, { lang: 'ru' })['Итоги по месяцам.csv'], /февраль 2027;Desk;24;66,7;/)
 })

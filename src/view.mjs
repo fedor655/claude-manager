@@ -1,5 +1,6 @@
 // Prepares everything the window shows: settings, limits, waiting chats, what this PC spent and past weeks.
 // Prints one JSON per line: first what is already counted, then fresh data after reading the transcripts.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -7,7 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { cleanConfig, cleanReading, LENGTH_MS, WINDOWS, windowState } from './policy.mjs'
 import { by, energy, KEEP_DAYS, sum, update, writeAtomic } from './usage.mjs'
 import { newChat, priceOf, rates, readChats } from './chats.mjs'
-import { epochs, localShare, pace, percents, RESET, weekHistory } from './share.mjs'
+import * as journal from './journal.mjs'
+import { epochs, learn, localShare, pace, percents, RESET, weekHistory } from './share.mjs'
 
 const DAY = 86400e3, WEEK = LENGTH_MS.seven_day
 const WEEKS_SHOWN = 12
@@ -100,7 +102,8 @@ export function readReports(data, now) {
 }
 
 // What this PC spent in a period: numbers and the most expensive chats. Events are sorted by time.
-function summary(events, titles, from, to = Infinity) {
+// devices: other devices of the account, from the journal. Of them only the numbers are known.
+function summary(events, titles, from, to = Infinity, devices = []) {
   const first = t => { let a = 0, b = events.length; while (a < b) { const m = (a + b) >> 1; if (events[m].t < t) a = m + 1; else b = m } return a }
   const part = events.slice(first(from), first(to))
   const chats = new Map()
@@ -110,7 +113,8 @@ function summary(events, titles, from, to = Infinity) {
     if (had) { had.cost += c.cost; had.requests += c.requests; had.messages += c.messages }
     else chats.set(title, { title, cost: c.cost, requests: c.requests, messages: c.messages })
   }
-  return { ...sum(part, from, to), chats: [...chats.values()].filter(c => c.requests).sort((a, b) => b.cost - a.cost).slice(0, 6) }
+  const theirs = devices.length ? { devices: Object.fromEntries(devices.map(d => [d.id, journal.totals(d.rows, from, to)])) } : {}
+  return { ...sum(part, from, to), chats: [...chats.values()].filter(c => c.requests).sort((a, b) => b.cost - a.cost).slice(0, 6), ...theirs }
 }
 
 // Weeks saved by earlier versions have tokens, but no electricity.
@@ -119,8 +123,8 @@ function withEnergy(week) {
   return { ...add(week), days: (week.days ?? []).map(add) }
 }
 
-export function build({ data, config, reading, samples: saved, events, titles, transcripts = null, archive = {}, now, memory = {} }) {
-  const samples = complete(saved, reading)
+export function build({ data, config, reading, samples: saved, events, titles, transcripts = null, archive = {}, now, memory = {}, book = null }) {
+  const samples = memory.samples = complete(saved, reading)
   const midnight = new Date(now); midnight.setHours(0, 0, 0, 0)
   const periods = { today: { from: +midnight }, month: { from: now - 30 * DAY } }
 
@@ -128,32 +132,38 @@ export function build({ data, config, reading, samples: saved, events, titles, t
   let anchor = reading?.seven_day?.resetsAt ?? null
   while (anchor && anchor <= now) anchor += WEEK
   // The price of a percent takes the longest to work out and hardly changes.
-  if (memory.anchor !== anchor || !(now - memory.pricedAt < 60e3)) Object.assign(memory, { anchor, pricedAt: now, parts: anchor ? epochs(events, samples, anchor) : null })
-  const { parts } = memory
+  if (memory.anchor !== anchor || !(now - memory.pricedAt < 60e3)) Object.assign(memory, { anchor, pricedAt: now, parts: anchor ? learn(epochs(events, samples, anchor), book?.devices ?? []) : null })
+  const { parts } = memory, devices = book?.devices ?? []
+  if (book) journal.weigh(book, parts, now)
 
   const limits = {}
   for (const w of WINDOWS) {
     const s = windowState(reading, w, now)
     const from = (s.resetsAt ?? now) - LENGTH_MS[w]
     if (w !== 'seven_day_fable') periods[w] = { from }
-    const list = parts && percents(events, parts, w)
-    const local = list && s.known && s.resetsAt ? Math.min(localShare(list, samples, w, from, s.time), s.used) : null
-    limits[w] = { known: s.known, used: s.used, resetsAt: s.resetsAt, time: s.time ?? null, local, ...pace({ list, samples, w, anchor, now }) }
-    for (const b of limits[w].bars) b.stats = summary(events, titles, b.from, b.to)
+    const list = parts && percents(events, parts, w), more = Object.fromEntries(devices.map(d => [d.id, d.lists[w]]))
+    let local = null, theirs = {}
+    if (list && s.known && s.resetsAt) {
+      const own = Object.entries({ local: list, ...more }).map(([k, l]) => [k, localShare(l, samples, w, from, s.time)]), all = own.reduce((a, [, v]) => a + v, 0)
+      const shares = Object.fromEntries(own.map(([k, v]) => [k, all > s.used ? v * s.used / all : v])) // an estimate never exceeds what the account reported
+      ;({ local, ...theirs } = shares)
+    }
+    limits[w] = { known: s.known, used: s.used, resetsAt: s.resetsAt, time: s.time ?? null, local, ...(devices.length ? { devices: theirs } : {}), ...pace({ list, samples, w, anchor, now, more }) }
+    for (const b of limits[w].bars) b.stats = summary(events, titles, b.from, b.to, devices)
   }
   // The app was asked and did not mention Fable: this plan has no separate Fable limit.
   limits.seven_day_fable.isAbsent = !reading?.seven_day_fable && (reading?.asked ?? 0) > 0
-  for (const p of Object.values(periods)) Object.assign(p, summary(events, titles, p.from))
+  for (const p of Object.values(periods)) Object.assign(p, summary(events, titles, p.from, Infinity, devices))
 
   // Weeks that are still fully counted are worked out again. Older ones come from the archive.
   const weeks = Object.fromEntries(Object.entries(archive).map(([from, w]) => [from, withEnergy(w)]))
-  const list = parts && percents(events, parts, 'seven_day')
+  const list = parts && percents(events, parts, 'seven_day'), more = Object.fromEntries(devices.map(d => [d.id, d.lists.seven_day]))
   for (let from = anchor - WEEK; list && from >= now - KEEP_DAYS * DAY; from -= WEEK) {
     const to = from + WEEK, isNow = to > now
     if (!isNow && !samples.some(s => typeof s.seven_day === 'number' && s.t > from && s.t <= to)) continue
-    const week = weekHistory({ list, samples, from, to, now, used: isNow ? limits.seven_day.used : null, usedAt: limits.seven_day.time })
-    for (const d of week.days) if (!d.isFuture) d.stats = summary(events, titles, d.from, d.to)
-    weeks[from] = { ...week, isNow, stats: summary(events, titles, from, to) }
+    const week = weekHistory({ list, samples, from, to, now, used: isNow ? limits.seven_day.used : null, usedAt: limits.seven_day.time, more })
+    for (const d of week.days) if (!d.isFuture) d.stats = summary(events, titles, d.from, d.to, devices)
+    weeks[from] = { ...week, isNow, stats: summary(events, titles, from, to, devices) }
   }
 
   // null: the transcripts have not been looked at yet.
@@ -173,6 +183,12 @@ export function appFolders() {
   try { for (const n of fs.readdirSync(root)) out.push(path.join(root, n)) } catch {}
   if (process.env.APPDATA) out.push(path.join(process.env.APPDATA, 'Claude'))
   return out.filter(d => fs.existsSync(path.join(d, 'plan-usage-history.json')) || fs.existsSync(path.join(d, 'local-agent-mode-sessions')))
+}
+
+// Tells the journals of different accounts apart without giving the account away.
+function accountOf(dirs) {
+  const org = dirs.map(d => readJson(path.join(d, 'plan-usage-history.json'))?.samples?.at(-1)).filter(s => s?.org).sort((a, b) => a.t - b.t).at(-1)?.org
+  return org ? crypto.createHash('sha256').update('claude-manager ' + org).digest('hex').slice(0, 8) : null
 }
 
 // A chat can be closed in the middle of a pause or a write. This removes what it left behind.
@@ -198,19 +214,35 @@ export function main(args) {
   const data = args.find(a => !a.startsWith('--')) ?? path.dirname(fileURLToPath(import.meta.url))
   const claude = path.dirname(data), apps = appFolders(), file = path.join(data, 'stats', 'weeks.json')
   const roots = [path.join(claude, 'projects'), ...apps.map(a => path.join(a, 'local-agent-mode-sessions'))]
-  const counted = {}, worked = {} // kept between two looks
-  const print = (cachedOnly, changed = null) => {
+  const counted = {}, worked = {}, noted = {} // kept between two looks
+  const print = (cachedOnly, changed = null, isSilent = false) => {
     const now = Date.now()
     try { fs.writeFileSync(path.join(data, 'wanted'), '') } catch {} // asks chats with the mod for fresh percentages
     const { events, titles, transcripts } = update({ roots, dir: path.join(data, 'stats'), now, cachedOnly, memory: counted, changed })
     const config = cleanConfig(readJson(path.join(data, 'config.json')))
     const reading = cleanReading(readJson(path.join(data, 'limits.json')))
     const archive = readJson(file) ?? {}
-    const { rates: prices, ...view } = build({ data, config, reading, samples: readSamples(data, apps), events, titles, transcripts, archive, now, memory: cachedOnly ? {} : worked })
-    if (!cachedOnly) saveArchive(file, archive, view.weeks)
+    const book = journal.open({ data, config, account: accountOf(apps), now, memory: noted })
+    const { rates: prices, ...view } = build({ data, config, reading, samples: readSamples(data, apps), events, titles, transcripts, archive, now, memory: cachedOnly ? {} : worked, book })
+    if (!cachedOnly) {
+      saveArchive(file, archive, view.weeks)
+      const settings = `${config.shared}|${config.device}|${config.lang}` // a change of these is not put off
+      if (!(now - noted.writtenAt < journal.EVERY) || noted.settings !== settings) {
+        const isAll = !isSilent && !noted.writtenAt || !book.rows.length
+        Object.assign(noted, { writtenAt: now, settings })
+        journal.write(book, { ...worked, events, titles, now, isAll })
+        journal.publish(book, { lang: config.lang, now, isAll })
+      }
+    }
     if (prices) try { writeAtomic(path.join(data, 'rates.json'), JSON.stringify(prices)) } catch {} // for the mod
-    process.stdout.write(JSON.stringify({ ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), isFresh: !cachedOnly }) + '\n')
+    if (isSilent) return
+    process.stdout.write(JSON.stringify({
+      ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), months: journal.byMonth(book, now).slice(-WEEKS_SHOWN), isFresh: !cachedOnly,
+      journal: { folder: book.folder, name: book.name, since: book.rows[0]?.hour ?? null, isLost: book.isLost },
+      devices: book.devices.map(({ id, name, seenAt }) => ({ id, name, seenAt })),
+    }) + '\n')
   }
+  if (args.includes('--journal')) return print(false, null, true) // from a chat with the mod, while no window is open
   if (!args.includes('--fresh')) { sweep(data, Date.now()); print(true) }
   print(false)
   if (args.includes('--watch')) watch(roots, data, print)
