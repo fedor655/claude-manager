@@ -79,13 +79,14 @@ export function linesOf({ events, parts, samples, anchor, lists = {}, from = 0 }
   return [...rows.values(), ...growth.values()]
 }
 
-// The chats of each hour, for this device only: [{ hour, title, cost }].
+// The chats of each hour, for this device only: [{ hour, title, requests, cost }].
 export function chatsOf(events, titles, from = 0) {
   const rows = new Map()
   for (const e of events) {
     if (e.t < from || e.kind !== 'q') continue
     const hour = Math.floor(e.t / HOUR) * HOUR, title = String(titles[e.sid] ?? '').replace(/\s+/g, ' ').trim(), k = hour + title
-    if (!rows.has(k)) rows.set(k, { hour, title, cost: 0 })
+    if (!rows.has(k)) rows.set(k, { hour, title, requests: 0, cost: 0 })
+    rows.get(k).requests++
     rows.get(k).cost += cost(e)
   }
   return [...rows.values()]
@@ -119,15 +120,7 @@ function readRows(dir, id, cache) {
   const out = []
   let names = []
   try { names = fs.readdirSync(dir) } catch {}
-  for (const n of names) {
-    if (MONTH_FILE.exec(n)?.[1] !== id) continue
-    const file = path.join(dir, n)
-    try {
-      const { size, mtimeMs } = fs.statSync(file), had = cache.get(file)
-      if (had?.size !== size || had.mtimeMs !== mtimeMs) cache.set(file, { size, mtimeMs, rows: fs.readFileSync(file, 'utf8').split('\n').map(l => l && decodeRow(l)).filter(Boolean) })
-      out.push(...cache.get(file).rows)
-    } catch {} // being replaced or not downloaded: it will be there next time
-  }
+  for (const n of names) if (MONTH_FILE.exec(n)?.[1] === id) for (const r of cached(path.join(dir, n), cache, decodeRow)) out.push(r)
   return out
 }
 
@@ -187,9 +180,9 @@ export function write(journal, { events, titles, parts, samples, anchor, now, is
   // The chats: a finished month is only read again when its requests are.
   const chats = group(chatsOf(events, titles, from), r => monthOf(r.hour))
   for (const [month, list] of chats) {
-    const file = path.join(dir, `${id} ${month} chats.tsv`), all = new Map(readChats(file).map(r => [r.hour + r.title, r]))
+    const file = path.join(dir, `${id} ${month} chats.tsv`), all = new Map(readChats(file, cache).map(r => [r.hour + r.title, r]))
     for (const r of list) if (!(all.get(r.hour + r.title)?.cost > r.cost)) all.set(r.hour + r.title, r)
-    put(file, [...all.values()].sort((a, b) => a.hour - b.hour || b.cost - a.cost).map(r => [new Date(r.hour).toISOString().slice(0, 16), round(r.cost, 4), r.title].join('\t')).join('\n') + '\n', cache)
+    put(file, [...all.values()].sort((a, b) => a.hour - b.hour || b.cost - a.cost).map(r => [new Date(r.hour).toISOString().slice(0, 16), r.requests, round(r.cost, 4), r.title].join('\t')).join('\n') + '\n', cache)
   }
   if (shared) {
     for (const n of fs.readdirSync(dir)) if (MONTH_FILE.exec(n)?.[1] === id) put(path.join(shared, n), readText(path.join(dir, n)) ?? '', cache)
@@ -208,12 +201,20 @@ function put(file, text, cache) {
   } catch {}
 }
 
-function readChats(file) {
-  return (readText(file) ?? '').split('\n').map(l => {
-    const [at, cost, ...title] = l.split('\t'), hour = Date.parse(at + 'Z')
-    return Number.isFinite(hour) ? { hour, cost: num(cost), title: title.join(' ') } : null
-  }).filter(Boolean)
+// Reads a file again only if it has changed.
+function cached(file, cache, parse) {
+  try {
+    const { size, mtimeMs } = fs.statSync(file), had = cache.get(file)
+    if (had?.size !== size || had.mtimeMs !== mtimeMs) cache.set(file, { size, mtimeMs, rows: fs.readFileSync(file, 'utf8').split('\n').map(l => l && parse(l)).filter(Boolean) })
+    return cache.get(file).rows
+  } catch { return [] } // not there yet, being replaced or not downloaded: it will be there next time
 }
+
+const readChats = (file, cache) => cached(file, cache, l => {
+  const [at, requests, cost, ...title] = l.split('\t'), hour = Date.parse(at + 'Z')
+  return Number.isFinite(hour) ? { hour, requests: num(requests), cost: num(cost), title: title.join(' ') } : null
+})
+export const chatsIn = (journal, month) => readChats(path.join(journal.dir, `${journal.id} ${month} chats.tsv`), journal.cache)
 
 // --- What it says ---
 
@@ -259,13 +260,15 @@ export function hours(journal) {
 }
 
 // Months for the chart: percent of the weekly limit by device, 100 is one whole weekly limit.
-export function byMonth(journal, now) {
+export function byMonth(journal, now, chats = () => []) {
   return [...group(hours(journal), h => monthOf(h.hour))].map(([month, list]) => {
     const [y, m] = month.split('-').map(Number), from = +new Date(y, m - 1, 1), to = +new Date(y, m, 1), share = id => add(list, h => h.by[id]?.seven_day ?? 0)
     const local = share(journal.id), devices = Object.fromEntries(journal.devices.map(d => [d.id, share(d.id)])), others = add(list, h => h.others.seven_day ?? 0)
+    const titles = new Map()
+    for (const c of chats(month)) { const t = titles.get(c.title) ?? { title: c.title || null, cost: 0, requests: 0 }; t.cost += c.cost; t.requests += c.requests; titles.set(c.title, t) }
     return {
       from, to, since: list[0].hour, isNow: to > now, total: local + others + add(Object.values(devices), v => v), local, devices, others,
-      stats: { ...totals(journal.rows, from, to), chats: [], devices: Object.fromEntries(journal.devices.map(d => [d.id, totals(d.rows, from, to)])) },
+      stats: { ...totals(journal.rows, from, to), chats: [...titles.values()].sort((a, b) => b.cost - a.cost).slice(0, 6), devices: Object.fromEntries(journal.devices.map(d => [d.id, totals(d.rows, from, to)])) },
     }
   })
 }
@@ -337,7 +340,7 @@ export function tables(journal, { lang, chats = () => [], months = null }) {
 export function publish(journal, { lang, now, isAll }) {
   const isThere = month => fs.existsSync(path.join(journal.folder, `${(TEXT[lang] ?? TEXT.en).journal} ${month}.csv`))
   const months = isAll ? null : new Set([monthOf(now), monthOf(now - DAY), ...journal.rows.map(r => monthOf(r.hour)).filter((m, i, all) => m !== all[i - 1] && !isThere(m))])
-  const files = tables(journal, { lang, months, chats: month => readChats(path.join(journal.dir, `${journal.id} ${month} chats.tsv`)) })
+  const files = tables(journal, { lang, months, chats: month => chatsIn(journal, month) })
   for (const [name, text] of Object.entries(files)) put(path.join(journal.folder, name), text, journal.cache)
   return Object.keys(files)
 }

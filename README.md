@@ -14,10 +14,10 @@ Shows the state of your Claude Code chats right in the sidebar of the Claude app
 - **Pauses at a threshold you choose.** Set a percentage for the 5-hour limit, the weekly limit and the weekly Fable limit. When usage gets there, every chat waits before its next request and resumes by itself after the reset. Subagents wait too. The Fable threshold only stops chats that use Fable.
 - **Tells you why a chat is silent.** A paused chat shows the reason, the time it will resume, and a button to continue anyway.
 - **Shows speed and acceleration.** See how fast each limit is being spent, hour by hour for the 5-hour limit and day by day for the weekly ones, whether you are speeding up or slowing down, and when you will reach your threshold.
-- **Splits usage between this PC and your other devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC.
+- **Splits usage between your devices.** Claude only shows the total for the account. Claude Manager estimates which part of it came from this PC, and if it runs on your other computers too, it tells them apart. See [below](#who-spent-how-much).
 - **Shows which chats have cooled down.** Claude keeps a chat in its prompt cache for about an hour. After that the first message processes the whole chat again. The window lists your big chats, warm and cold, with the share of the 5-hour limit that coming back takes, next to what a new chat takes. A chat that cools down while it is open says so above the prompt.
 - **Estimates electricity.** See the kilowatt-hours behind your requests, and what they would cost in dollars, euros, pounds or roubles. It starts with a usual price, and you can enter your own.
-- **Keeps a history.** See how the weekly limit was spent, day by day and week by week. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
+- **Keeps a journal for good.** Hour by hour: who spent how much, how fast, speeding up or slowing down, with which models and in which chats. See it by days, weeks and months, or open the tables in Excel. Click a bar in any chart to see the messages, requests, tokens and most expensive chats behind it.
 
 ## Install
 
@@ -36,7 +36,7 @@ New chats use it right away. Chats that are already open are covered too, by a t
 There is no binary to download. The installer compiles the window on your PC with the C# compiler that comes with Windows.
 
 - **Update:** run `git pull`, then `install.ps1` again. Settings and history are kept.
-- **Remove:** run `uninstall.ps1`. Add `-All` to delete settings and history as well.
+- **Remove:** run `uninstall.ps1`. Add `-All` to delete settings, history and the journal as well.
 - **Language:** English and Russian. The installer picks one from your Windows settings, or takes `-Language en`.
 
 ## Chats in the sidebar
@@ -69,6 +69,18 @@ It is an experiment, and there are limits:
 - An update of the Claude app can move things around. Then nothing is shown until Claude Manager is updated.
 - The app does not say which chat a row is, so it is found by its title. If several chats have the same title, the one used last is taken to be the first.
 
+## Who spent how much
+
+![The history of the weekly limit by months and what one of the computers has spent. Each computer has a color of its own](docs/devices.png)
+
+*Made-up computers and numbers.*
+
+**The journal** writes itself while the window or at least one chat is open, and nothing in it is ever deleted. It begins with everything that is still known about the last month. **Journal** opens the folder with the tables, one for each month and one with the totals: speed in percent of the 5-hour limit, acceleration, percent of the weekly limits, messages, requests, tokens, dollars at API prices, kilowatt-hours, models and chats.
+
+**To tell your computers apart**, install Claude Manager on each of them, press **Devices…** and choose the same folder everywhere, for example one that you share in OneDrive. Give each computer a name there. A few minutes later every one of them shows what the others have spent, and it gets into the journals of all. Whatever is left belongs to phones, claude.ai and computers without Claude Manager.
+
+Only numbers get into the shared folder: times, models and tokens. Titles of chats and texts stay on the computer they belong to. Each computer only writes its own files there, and computers with another Claude account are left out.
+
 ## How it works
 
 Claude Manager has two parts:
@@ -88,6 +100,8 @@ The account percentages are the ones Claude itself reports.
 
 The split between devices is an estimate. The transcripts on this PC show what each request cost at API prices. Claude Manager compares that with how fast the account percentage grew, works out what 1% of the limit costs, and attributes the rest to other devices, including your phone and claude.ai. In simulations the result is usually within a quarter of the true value. For Fable it is rougher until enough readings have been collected.
 
+Tokens, requests and dollars of each computer in the journal are counted, not estimated. Only their share of the limits is. Computers that share a folder use the best measure that any of them has found, so the more of them work alone now and then, the more exact it gets.
+
 A reply can bring an old percentage, for example in a chat that was silent for hours. Inside a window usage only grows, so a lower percentage counts only after it has lasted for a minute and a half, or when the Claude app itself reports it. Then it is an early reset.
 
 While no chat is open, there are no readings. What other devices spent in that time is spread evenly over it and drawn paler.
@@ -96,7 +110,7 @@ Electricity is the roughest number here. Anthropic publishes nothing about it, s
 
 ## Privacy
 
-Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar, and what the sidebar looks like while you scroll. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations.
+Everything stays on your PC, and Claude Manager makes no network requests. It reads the transcripts in `~/.claude/projects` and the usage history kept by the Claude app. With the chats shown in the sidebar, it also reads the app's list of chats, the rows of its sidebar, and what the sidebar looks like while you scroll. In `~/.claude/limit-pause` it stores only numbers, times, and the ids and titles of chats, never the text of your conversations. If you choose a shared folder, it puts numbers, times, models and the name of the computer there, and nothing else.
 
 ## Good to know
 
@@ -125,13 +139,10 @@ To check the band that a paused chat shows, copy `src/policy.mjs` to `src/mod/ho
 | `src/usage.mjs` | counting requests and tokens from transcripts |
 | `src/share.mjs` | the split between this PC and other devices, speed and acceleration, history of weeks |
 | `src/chats.mjs` | which chats have cooled down and what coming back costs |
+| `src/journal.mjs` | the journal, the exchange between devices, the tables for Excel |
 | `src/view.mjs` | everything the window shows, as JSON |
 | `src/Panel.cs`, `src/*.xaml` | the window |
 | `src/Rows.cs`, `src/rows.mjs` | the state of the chats in the sidebar: drawing it, and what is in the chats |
-
-## Roadmap
-
-- **Each device on its own.** Today all other devices share one bar. The plan is to install Claude Manager on every PC and let the copies exchange their numbers, without chat titles or texts, through a shared folder such as OneDrive.
 
 ## License
 

@@ -236,8 +236,11 @@ export function main(args) {
     }
     if (prices) try { writeAtomic(path.join(data, 'rates.json'), JSON.stringify(prices)) } catch {} // for the mod
     if (isSilent) return
+    // The months hardly change from one look to the next.
+    const seen = `${noted.writtenAt}|${book.devices.map(d => d.seenAt)}`
+    if (noted.seen !== seen) Object.assign(noted, { seen, months: journal.byMonth(book, now, month => journal.chatsIn(book, month)).slice(-WEEKS_SHOWN) })
     process.stdout.write(JSON.stringify({
-      ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), months: journal.byMonth(book, now).slice(-WEEKS_SHOWN), isFresh: !cachedOnly,
+      ...view, weeks: view.weeks.slice(-WEEKS_SHOWN), months: noted.months, isFresh: !cachedOnly,
       journal: { folder: book.folder, name: book.name, since: book.rows[0]?.hour ?? null, isLost: book.isLost },
       devices: book.devices.map(({ id, name, seenAt }) => ({ id, name, seenAt })),
     }) + '\n')

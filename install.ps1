@@ -21,7 +21,7 @@ if (-not (Test-Path "$net\csc.exe")) { throw "The C# compiler that comes with Wi
 New-Item -ItemType Directory -Force $app, (Join-Path $app 'waiting'), (Join-Path $app 'journal') | Out-Null
 $build = Join-Path ([IO.Path]::GetTempPath()) ("limit-pause-" + [guid]::NewGuid().ToString('N') + '.exe')
 & "$net\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 "/out:$build" "/win32icon:$src\icon.ico" "/win32manifest:$src\app.manifest" `
-    "/resource:$src\panel.xaml,panel.xaml" "/resource:$src\limit.xaml,limit.xaml" `
+    "/resource:$src\panel.xaml,panel.xaml" "/resource:$src\limit.xaml,limit.xaml" "/resource:$src\devices.xaml,devices.xaml" `
     "/r:$net\WPF\PresentationFramework.dll" "/r:$net\WPF\PresentationCore.dll" "/r:$net\WPF\WindowsBase.dll" "/r:$net\WPF\UIAutomationTypes.dll" "/r:$net\WPF\UIAutomationClient.dll" `
     "/r:$net\System.Xaml.dll" "/r:$net\System.Web.Extensions.dll" "/r:$net\System.Windows.Forms.dll" "/r:$net\System.Drawing.dll" "$src\Panel.cs" "$src\Rows.cs"
 if ($LASTEXITCODE -ne 0) { throw 'The window did not compile.' }

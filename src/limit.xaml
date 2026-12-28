@@ -23,13 +23,7 @@
   </DockPanel>
 
   <Border Grid.Row="1" Height="8" CornerRadius="4" Margin="7,0" Background="{DynamicResource Track}">
-    <Grid>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition x:Name="MineColumn" Width="0*"/><ColumnDefinition x:Name="OtherColumn" Width="0*"/><ColumnDefinition x:Name="FreeColumn" Width="100*"/>
-      </Grid.ColumnDefinitions>
-      <Border Grid.Column="0" CornerRadius="4" Background="{DynamicResource Mine}"/>
-      <Border Grid.Column="1" CornerRadius="4" Background="{DynamicResource Other}"/>
-    </Grid>
+    <Grid x:Name="Parts"/>
   </Border>
   <Slider Grid.Row="1" x:Name="Limit" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" TickFrequency="1" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" VerticalAlignment="Center" Background="Transparent">
     <Slider.Template><ControlTemplate TargetType="Slider">

@@ -1,7 +1,8 @@
 // The Claude Manager window: shows limits and spending, saves the pause settings.
 // It does not stop anything itself. Chats are held by the mod inside Claude Code, so the window can be closed.
 // The data comes from collect.mjs. To check the looks: --view data.json --shot picture.png [light|dark] [en|ru]
-// plus what to show: --tab period, --history weeks, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all,
+// plus what to show: --tab period, --history weeks or months, --back weeks ago, --bar column number, --speed limit, --hour column number, --chats all, --device name,
+// --sharing folder for the window about the devices,
 // and --size 1920x1000 for the inside of a window of that size.
 using System;
 using System.Collections;
@@ -29,7 +30,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("Claude Manager")]
 [assembly: AssemblyProduct("Claude Manager")]
-[assembly: AssemblyVersion("2.7.0.0")]
+[assembly: AssemblyVersion("2.8.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 class LimitRow
@@ -37,7 +38,7 @@ class LimitRow
     public string Key;
     public FrameworkElement Root;
     public TextBlock Title, Used, Reset, Split, OnText;
-    public ColumnDefinition Mine, Other, Free;
+    public Grid Parts;             // the bar: who has used how much
     public Slider Limit;
     public CheckBox On;
     public RadioButton Pick;       // its row in the speed card, chooses the limit for the charts
@@ -85,6 +86,8 @@ partial class Panel
     bool isBeside, isSettled;   // the cards stand to the right of the chats; the first data has been shown
     Size given;                 // the size that the window has given itself
     bool isSized;               // it has another one, so somebody has sized it
+    string deviceName, shared;  // the settings of the journal: how this PC is called there, the folder that the devices share
+    string whose;               // the device whose spending the card on the right shows. null: this PC
     Currency currency = Currencies[0];
     readonly Dictionary<string, object> prices = new Dictionary<string, object>(); // of a kilowatt-hour as they were entered, by currency
 
@@ -105,14 +108,15 @@ partial class Panel
         AddLimit("five_hour", T("5 hours", "5 часов"), new Thickness(0, 0, 0, 20));
         AddLimit("seven_day", T("Week", "Неделя"), new Thickness(0, 0, 0, 20));
         AddLimit(Fable, T("Week, Fable", "Неделя, Fable"), new Thickness(0));
-        AddLegend(Find<TextBlock>("Legend"), "Mine", T("this PC", "этот компьютер") + "    ");
-        AddLegend(Find<TextBlock>("Legend"), "Other", T("other devices", "другие устройства"));
+        ShowDevices();
         tabs["five_hour"] = Find<RadioButton>("TabFive");
         tabs["today"] = Find<RadioButton>("TabToday");
         tabs["seven_day"] = Find<RadioButton>("TabWeek");
         tabs["month"] = Find<RadioButton>("TabMonth");
         foreach (var t in tabs.Values) t.Checked += delegate { picked = null; if (view != null) ShowHistory(); ShowPace(); ShowPeriod(); };
-        foreach (string name in new[] { "TabDays", "TabWeeks" }) Find<RadioButton>(name).Checked += delegate { if (view != null) ShowHistory(); };
+        Find<Button>("Journal").Click += delegate { OpenJournal(); };
+        Find<Button>("Devices").Click += delegate { AskDevices(); };
+        foreach (string name in new[] { "TabDays", "TabWeeks", "TabMonths" }) Find<RadioButton>(name).Checked += delegate { if (view != null) ShowHistory(); };
         Find<Button>("Earlier").Click += delegate { shift++; ShowHistory(); };
         Find<Button>("Later").Click += delegate { shift--; ShowHistory(); };
         Find<Canvas>("Pace").SizeChanged += delegate { ShowPace(); };
@@ -149,13 +153,16 @@ partial class Panel
         {
             "S_Name", T("Claude Manager", "Менеджер Claude"), "S_Pause", T("Pause", "Пауза"), "S_Switch", T("Pause is on", "Пауза включена"),
             "S_Limits", T("Account limits", "Лимиты аккаунта"),
-            "S_History", T("How the weekly limit was spent", "Как тратился недельный лимит"),
+            "S_History", T("History of the weekly limit", "История недельного лимита"),
+            "S_Journal", T("Journal", "Журнал"), "S_JournalNote", T("Opens the folder with the tables: hour by hour, who spent how much, how fast and on what, and the totals of each month. They open in Excel.\nThe journal writes itself while this window or at least one chat is open, and nothing in it is ever deleted.",
+                "Открывает папку с таблицами: по часам, кто сколько потратил, с какой скоростью и на что, и итоги по месяцам. Открываются в Excel.\nЖурнал пишется сам, пока открыто это окно или хотя бы один чат, и ничего из него не удаляется."),
+            "S_Devices", T("Devices…", "Устройства…"), "S_DevicesNote", T("Tell the other computers of this account apart: who spent how much.", "Различать другие компьютеры этого аккаунта: кто сколько потратил."),
             "S_BigChats", T("Big chats of the last week", "Большие чаты за неделю"),
             "S_Rows", T("Show in Claude", "Показывать в Claude"), "S_RowsLights", T("Lights", "Огоньки"), "S_RowsFill", T("Fill", "Заливка"),
             "S_RowsNote", T("Shows the state of each chat in the sidebar of the Claude app.\nGreen: still warm. Red: cooled down. The scale is the context, a million tokens is full. A white light blinks while the chat is working.\nPoint at a chat to see everything about it. To hide it for a while, click the icon near the clock.\nAn experiment: an update of the app can break it.",
                 "Показывает состояние каждого чата в левой панели Claude.\nЗелёный — ещё тёплый, красный — остыл. Полоска — контекст, полная — это миллион токенов. Белый огонёк мигает, пока чат работает.\nНаведи мышку на чат, чтобы увидеть о нём всё. Чтобы скрыть на время, нажми на значок у часов.\nЭто проба: обновление Claude может её сломать."),
             "S_Speed", T("Speed", "Скорость расхода"),
-            "S_ByDay", T("By day", "По дням"), "S_ByWeek", T("By week", "По неделям"),
+            "S_ByDay", T("Days", "Дни"), "S_ByWeek", T("Weeks", "Недели"), "S_ByMonth", T("Months", "Месяцы"),
             "S_Earlier", T("One week earlier", "Неделей раньше"), "S_Later", T("One week later", "Неделей позже"),
             "S_Five", T("5 hours", "5 часов"), "S_Today", T("Today", "Сегодня"), "S_Week", T("Week", "Неделя"), "S_Month", T("30 days", "30 дней"),
             "S_Messages", T("messages", "сообщений"), "S_MessagesNote", T("Messages that you sent.", "Сообщения, которые отправил ты."),
@@ -178,7 +185,7 @@ partial class Panel
             Key = key, Root = root, Name = title,
             Title = (TextBlock)root.FindName("Title"), Used = (TextBlock)root.FindName("Used"),
             Reset = (TextBlock)root.FindName("Reset"), Split = (TextBlock)root.FindName("Split"), OnText = (TextBlock)root.FindName("OnText"),
-            Mine = (ColumnDefinition)root.FindName("MineColumn"), Other = (ColumnDefinition)root.FindName("OtherColumn"), Free = (ColumnDefinition)root.FindName("FreeColumn"),
+            Parts = (Grid)root.FindName("Parts"),
             Limit = (Slider)root.FindName("Limit"), On = (CheckBox)root.FindName("On")
         };
         r.Title.Text = title;
@@ -257,19 +264,26 @@ partial class Panel
         bool light = theme == "light" || theme == null && IsSystemLight();
         // The grays, the clay and the blue of the Claude desktop app, so that the two look like one family.
         var colors = light
-            ? new[] { "Bg", "#F9F9F9", "Card", "#FFFFFF", "Edge", "#E6E6E6", "Ink", "#191919", "Muted", "#6B6B6B", "Track", "#E9E9E9", "Hover", "#F3F3F3", "Line", "#C2C2C2", "Mine", "#D97757", "Other", "#A4A4A4", "Change", "#338CED", "On", "#257DE0", "Off", "#C2C2C2", "Warm", "#FEF6E3", "Alert", "#895902", "Fresh", "#0AAC23", "Stale", "#DC3C3D" }
-            : new[] { "Bg", "#191919", "Card", "#202020", "Edge", "#303030", "Ink", "#EFEFEF", "Muted", "#A4A4A4", "Track", "#363636", "Hover", "#2B2B2B", "Line", "#515151", "Mine", "#D97757", "Other", "#797979", "Change", "#519CED", "On", "#257DE0", "Off", "#515151", "Warm", "#3A321F", "Alert", "#FBB315", "Fresh", "#33B93B", "Stale", "#EB6263" };
+            ? new[] { "Bg", "#F9F9F9", "Card", "#FFFFFF", "Edge", "#E6E6E6", "Ink", "#191919", "Muted", "#6B6B6B", "Track", "#E9E9E9", "Hover", "#F3F3F3", "Line", "#C2C2C2", "Mine", "#D97757", "Other", "#A4A4A4", "Change", "#338CED", "On", "#257DE0", "Off", "#C2C2C2", "Warm", "#FEF6E3", "Alert", "#895902", "Fresh", "#0AAC23", "Stale", "#DC3C3D", "Device0", "#785EE8", "Device1", "#00A888", "Device2", "#D28E05", "Device3", "#CE447D", "Device4", "#257DE0" }
+            : new[] { "Bg", "#191919", "Card", "#202020", "Edge", "#303030", "Ink", "#EFEFEF", "Muted", "#A4A4A4", "Track", "#363636", "Hover", "#2B2B2B", "Line", "#515151", "Mine", "#D97757", "Other", "#797979", "Change", "#519CED", "On", "#257DE0", "Off", "#515151", "Warm", "#3A321F", "Alert", "#FBB315", "Fresh", "#33B93B", "Stale", "#EB6263", "Device0", "#9887EF", "Device1", "#00B894", "Device2", "#E49C06", "Device3", "#DE6A9B", "Device4", "#519CED" };
         for (int i = 0; i < colors.Length; i += 2)
         {
             var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i + 1]));
             b.Freeze();
             window.Resources[colors[i]] = b;
         }
-        window.SourceInitialized += delegate
+        isLight = light;
+        TitleBar(window);
+    }
+
+    // The title bar has the color of the page. Windows 10 does not know that and keeps its own.
+    bool isLight;
+    void TitleBar(Window of)
+    {
+        of.SourceInitialized += delegate
         {
-            int dark = light ? 0 : 1;
-            int bar = light ? 0xF9F9F9 : 0x191919; // the title bar has the color of the page. Windows 10 does not know that and keeps its own
-            try { DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref dark, 4); DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 35, ref bar, 4); } catch { }
+            int dark = isLight ? 0 : 1, color = isLight ? 0xF9F9F9 : 0x191919;
+            try { DwmSetWindowAttribute(new WindowInteropHelper(of).Handle, 20, ref dark, 4); DwmSetWindowAttribute(new WindowInteropHelper(of).Handle, 35, ref color, 4); } catch { }
         };
     }
 
@@ -438,9 +452,12 @@ partial class Panel
             }
             var saved = ReadPrices(config, prices);
             foreach (RadioButton pick in Find<StackPanel>("Currencies").Children) if (pick.Tag == saved) pick.IsChecked = true;
+            deviceName = Get(config, "device") as string;
+            shared = Get(config, "shared") as string;
             isLoading = false;
             hasConfig = true;
         }
+        ShowDevices();
         var limits = Obj(Get(view, "limits"));
         double newest = 0;
         foreach (var r in rows)
@@ -457,15 +474,23 @@ partial class Panel
             r.Used.Text = known ? Percent(used.Value) : T("no data", "нет данных");
             r.Used.FontSize = known ? 22 : 14;
             r.Reset.Text = !known ? "" : reset.HasValue ? T("resets ", "сброс ") + When(reset.Value) : T("limit was reset", "лимит сброшен");
-            double total = known ? Math.Min(100, used.Value) : 0, mine = Math.Min(total, local ?? 0);
-            r.Mine.Width = new GridLength(mine, GridUnitType.Star);
-            r.Other.Width = new GridLength(total - mine, GridUnitType.Star);
-            r.Free.Width = new GridLength(100 - total, GridUnitType.Star);
+            double total = known ? Math.Min(100, used.Value) : 0;
+            var shares = Shares(l, total);
+            r.Parts.Children.Clear();
+            r.Parts.ColumnDefinitions.Clear();
+            foreach (var s in shares)
+            {
+                var part = new Border { CornerRadius = new CornerRadius(4) };
+                part.SetResourceReference(Border.BackgroundProperty, s.Brush);
+                Grid.SetColumn(part, r.Parts.ColumnDefinitions.Count);
+                r.Parts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(s.Percent, GridUnitType.Star) });
+                r.Parts.Children.Add(part);
+            }
+            r.Parts.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - total, GridUnitType.Star) });
             r.Split.Inlines.Clear();
             if (known && local.HasValue && total > 0)
             {
-                AddLegend(r.Split, "Mine", About(mine) + "   ");
-                AddLegend(r.Split, "Other", About(Math.Round(total) - Math.Round(mine)));
+                AddShares(r.Split, shares);
                 r.Split.ToolTip = T("An estimate. Anthropic only reports the total for the account, so the split is worked out from the logs on this PC.\nIt is usually within a quarter of the true value, for Fable less so. \"Other devices\" also covers your phone and claude.ai.",
                     "Оценка. Anthropic показывает только общий процент аккаунта, поэтому доля считается по местным журналам.\nОшибка обычно не больше четверти, у Fable больше. «Другие устройства» — это и телефон, и claude.ai в браузере.");
             }
@@ -485,9 +510,166 @@ partial class Panel
                 "Процентов пока нет: они придут с первым ответом чата, открытого после установки.");
     }
 
+    // --- Devices ---
+
+    // One of those who spend: this PC, another device that is known from the journal, or everybody else.
+    class Share { public string Id, Brush, Name; public double Percent; }
+
+    ArrayList OtherDevices() { return view == null ? new ArrayList() : List(Get(view, "devices")); }
+
+    // Who has which part of a limit, a day or a month, from the bottom of a column to its top.
+    List<Share> Shares(Dictionary<string, object> of, double? total = null)
+    {
+        var theirs = Obj(Get(of, "devices"));
+        var list = new List<Share> { new Share { Brush = "Mine", Name = T("this PC", "этот компьютер"), Percent = NumOr(Get(of, "local"), 0) } };
+        foreach (object o in OtherDevices())
+        {
+            string id = Convert.ToString(Get(Obj(o), "id"));
+            list.Add(new Share { Id = id, Brush = "Device" + (list.Count - 1) % 5, Name = Convert.ToString(Get(Obj(o), "name")), Percent = NumOr(Get(theirs, id), 0) });
+        }
+        double known = 0;
+        foreach (var s in list) known += s.Percent;
+        double all = total ?? NumOr(Get(of, "total"), 0), rest = of.ContainsKey("others") ? NumOr(Get(of, "others"), 0) : all - known;
+        list.Add(new Share { Brush = "Other", Name = list.Count > 1 ? T("others", "остальные") : T("other devices", "другие устройства"), Percent = Math.Max(0, rest) });
+        return list;
+    }
+
+    // Rounded so that the parts add up to the rounded whole.
+    static void AddShares(TextBlock to, List<Share> shares)
+    {
+        double all = 0, shown = 0;
+        foreach (var s in shares) all += s.Percent;
+        foreach (var s in shares)
+        {
+            bool isLast = s == shares[shares.Count - 1];
+            double n = isLast ? Math.Max(0, Math.Round(all) - shown) : Math.Round(s.Percent);
+            shown += n;
+            if (n == 0 && shares.Count > 2 && s != shares[0]) continue; // of several devices only those that spent something
+            if (s != shares[0]) to.Inlines.Add(new Run("   "));
+            AddLegend(to, s.Brush, About(n));
+        }
+    }
+
+    static string Tell(List<Share> shares)
+    {
+        var parts = new List<string>();
+        double all = 0, shown = 0;
+        foreach (var s in shares) all += s.Percent;
+        foreach (var s in shares)
+        {
+            double n = s == shares[shares.Count - 1] ? Math.Max(0, Math.Round(all) - shown) : Math.Round(s.Percent);
+            shown += n;
+            parts.Add(s.Name + " " + About(n));
+        }
+        return string.Join(", ", parts.ToArray());
+    }
+
+    // The legend, and the choice of the device for the card on the right.
+    string shownDevices;
+    void ShowDevices()
+    {
+        var all = Shares(new Dictionary<string, object>());
+        string now = "";
+        foreach (var s in all) now += s.Id + "|" + s.Name + "|";
+        if (now == shownDevices) return;
+        shownDevices = now;
+        var legend = Find<TextBlock>("Legend");
+        legend.Inlines.Clear();
+        foreach (var s in all)
+        {
+            // With several devices the names have to be short, and a name stays together with its mark.
+            string name = all.Count == 2 ? s.Name : s.Brush == "Mine" ? T("this PC", "этот") : s.Name.Length > 16 ? s.Name.Substring(0, 15).Trim() + "…" : s.Name;
+            AddLegend(legend, s.Brush, name.Replace(' ', '\u00A0'));
+            if (s != all[all.Count - 1]) legend.Inlines.Add(new Run("    "));
+        }
+        var box = Find<StackPanel>("Whose");
+        box.Children.Clear();
+        if (all.FindIndex(s => s.Id == whose) < 0) whose = null;
+        if (all.Count == 2) return;
+        foreach (var s in all)
+        {
+            if (s.Brush == "Other") continue;
+            var share = s;
+            var name = new TextBlock { MaxWidth = 110, TextTrimming = TextTrimming.CharacterEllipsis };
+            AddLegend(name, s.Brush, s.Id == null ? T("this PC", "этот") : s.Name);
+            var pick = new RadioButton { GroupName = "Whose", Content = name, Style = (Style)window.Resources["Tab"], Padding = new Thickness(8, 3, 8, 3), IsChecked = s.Id == whose };
+            AutomationProperties.SetName(pick, s.Name);
+            pick.Checked += delegate { whose = share.Id; ShowPeriod(); };
+            box.Children.Add(pick);
+        }
+    }
+
+    // The tables for people are in this folder.
+    void OpenJournal()
+    {
+        string folder = Convert.ToString(Get(Obj(Get(view, "journal")), "folder"));
+        try { if (Directory.Exists(folder)) Process.Start("explorer.exe", "\"" + folder + "\""); } catch { }
+    }
+
+    // How this PC is called and where the devices meet.
+    void AskDevices() { DevicesWindow().ShowDialog(); }
+
+    Window DevicesWindow()
+    {
+        var ask = (Window)LoadXaml("devices.xaml");
+        ask.Resources = window.Resources; // the same colors and styles
+        if (!isShot) ask.Owner = window;
+        ask.Title = T("Devices", "Устройства");
+        Func<string, TextBlock> text = name => (TextBlock)ask.FindName(name);
+        var box = (TextBox)ask.FindName("DeviceName");
+        text("Head").Text = T("Who spends how much", "Кто сколько тратит");
+        text("About").Text = T("Install Claude Manager on every computer that uses this account, and choose the same folder on all of them, for example one that you share in OneDrive. Then each of them shows what the others have spent, and the journal keeps it for good.\n\nOnly numbers get there: times, models and tokens. No titles of chats and no texts.",
+            "Поставь Менеджер Claude на каждый компьютер с этим аккаунтом и выбери на всех одну и ту же папку, например общую в OneDrive. Тогда каждый покажет, сколько потратили остальные, а журнал сохранит это навсегда.\n\nТуда попадают только числа: время, модели и токены. Ни названий чатов, ни текстов.");
+        text("NameHead").Text = T("Name of this computer", "Имя этого компьютера");
+        text("FolderHead").Text = T("Shared folder", "Общая папка");
+        ((Button)ask.FindName("Choose")).Content = T("Choose…", "Выбрать…");
+        ((Button)ask.FindName("Clear")).Content = T("Stop sharing", "Не делиться");
+        box.Text = deviceName ?? Convert.ToString(Get(Obj(Get(view, "journal")), "name"));
+        Action show = delegate
+        {
+            text("Folder").Text = shared ?? T("not chosen", "не выбрана");
+            text("Folder").ToolTip = shared;
+            ((Button)ask.FindName("Clear")).Visibility = shared == null ? Visibility.Collapsed : Visibility.Visible;
+            var list = (StackPanel)ask.FindName("Others");
+            list.Children.Clear();
+            if (shared == null) return;
+            if (!Directory.Exists(shared)) { list.Children.Add(Note(T("This folder cannot be reached right now. The journal goes on here and is handed over later.", "Эта папка сейчас недоступна. Журнал пишется здесь и попадёт туда позже."))); return; }
+            var all = Shares(new Dictionary<string, object>());
+            foreach (object o in OtherDevices())
+            {
+                var line = Note("");
+                var share = all.Find(s => s.Id == Convert.ToString(Get(Obj(o), "id")));
+                AddLegend(line, share.Brush, share.Name + T(", last heard from ", ", последние данные ") + Ago(NumOr(Get(Obj(o), "seenAt"), 0)));
+                list.Children.Add(line);
+            }
+            if (list.Children.Count == 0) list.Children.Add(Note(T("Nobody else is there yet. The others appear a few minutes after they have chosen this folder.", "Пока здесь только этот компьютер. Остальные появятся через несколько минут после того, как выберут эту папку.")));
+        };
+        ((Button)ask.FindName("Choose")).Click += delegate
+        {
+            using (var pick = new System.Windows.Forms.FolderBrowserDialog { Description = T("The folder that all computers of this account can reach", "Папка, до которой дотягиваются все компьютеры этого аккаунта"), SelectedPath = shared ?? "" })
+            {
+                if (pick.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                shared = pick.SelectedPath;
+            }
+            Save();
+            show();
+        };
+        ((Button)ask.FindName("Clear")).Click += delegate { shared = null; Save(); show(); };
+        ask.Closed += delegate
+        {
+            string name = box.Text.Trim();
+            if (name == "" || name == (deviceName ?? Convert.ToString(Get(Obj(Get(view, "journal")), "name")))) return;
+            deviceName = name;
+            Save();
+        };
+        TitleBar(ask);
+        show();
+        return ask;
+    }
+
     static void AddLegend(TextBlock to, string brush, string text)
     {
-        var mark = new Run("■ ");
+        var mark = new Run("■\u00A0");
         mark.SetResourceReference(TextElement.ForegroundProperty, brush);
         to.Inlines.Add(mark);
         to.Inlines.Add(new Run(text));
@@ -611,9 +793,14 @@ partial class Panel
         {
             var d = Obj(bars[i]);
             double x = Left + (count - bars.Count + i) * slot + (slot - wide) / 2;
-            double mine = NumOr(Get(d, "local"), 0) / top * Tall, others = NumOr(Get(d, "others"), 0) / top * Tall, change = NumOr(Get(d, "change"), 0) / bound * Half;
-            Fill(box, "Mine", x, Floor - mine, wide, mine, others < 1 ? 2 : 0, 0);
-            Fill(box, "Other", x, Floor - mine - others, wide, others, 2, 0).Opacity = Is(d, "isRough") ? 0.5 : 1;
+            double change = NumOr(Get(d, "change"), 0) / bound * Half, y = Floor;
+            var shares = Shares(d).FindAll(s => s.Percent / top * Tall >= 0.5);
+            foreach (var s in shares)
+            {
+                double tall = s.Percent / top * Tall;
+                y -= tall;
+                Fill(box, s.Brush, x, y, wide, tall, s == shares[shares.Count - 1] ? 2 : 0, 0).Opacity = s.Brush == "Other" && Is(d, "isRough") ? 0.5 : 1;
+            }
             Fill(box, "Change", x, change > 0 ? Zero - change : Zero, wide, Math.Abs(change), change > 0 ? 2 : 0, change > 0 ? 0 : 2);
         }
         Fill(box, "Line", Left, Floor, box.ActualWidth - Left, 1, 0, 0);
@@ -639,7 +826,12 @@ partial class Panel
         }
     }
 
-    static double Total(Dictionary<string, object> bar) { return NumOr(Get(bar, "local"), 0) + NumOr(Get(bar, "others"), 0); }
+    static double Total(Dictionary<string, object> bar)
+    {
+        double all = NumOr(Get(bar, "local"), 0) + NumOr(Get(bar, "others"), 0);
+        foreach (object v in Obj(Get(bar, "devices")).Values) all += NumOr(v, 0);
+        return all;
+    }
 
     // The next round number for an axis.
     static double RoundUp(double n)
@@ -657,12 +849,12 @@ partial class Panel
         return day + " " + Time(a) + "–" + Time(b);
     }
 
-    static string About(Dictionary<string, object> bar, string name, bool isWeek)
+    string About(Dictionary<string, object> bar, string name, bool isWeek)
     {
         double total = Total(bar);
         double? mine = Num(Get(bar, "local")), change = Num(Get(bar, "change"));
         string text = name + "\n" + T("Speed ", "Скорость ") + About(total) + (isWeek ? T(" a day", " в день") : T(" an hour", " в час"));
-        if (mine.HasValue && total >= 0.5) text += ": " + T("this PC ", "этот компьютер ") + About(mine.Value) + ", " + T("other devices ", "другие устройства ") + About(Math.Round(total) - Math.Round(mine.Value));
+        if (mine.HasValue && total >= 0.5) text += ": " + Tell(Shares(bar));
         if (change.HasValue)
         {
             double n = Math.Round(total) - Math.Round(total - change.Value);
@@ -855,22 +1047,40 @@ partial class Panel
     void ShowHistory()
     {
         var weeks = List(Get(view, "weeks"));
-        bool byWeeks = Find<RadioButton>("TabWeeks").IsChecked == true;
+        var months = List(Get(view, "months"));
+        bool byWeeks = Find<RadioButton>("TabWeeks").IsChecked == true, byMonths = Find<RadioButton>("TabMonths").IsChecked == true;
         var box = Find<Grid>("Bars");
         int focused = box.Children.IndexOf(Keyboard.FocusedElement as UIElement);
         box.Children.Clear();
         box.ColumnDefinitions.Clear();
-        var arrows = byWeeks || weeks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var arrows = byWeeks || byMonths || weeks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         Find<Button>("Earlier").Visibility = arrows;
         Find<Button>("Later").Visibility = arrows;
         var weekName = Find<TextBlock>("WeekName");
         weekName.MinWidth = arrows == Visibility.Visible ? 150 : 0;
         weekName.Margin = new Thickness(arrows == Visibility.Visible ? 0 : 10, 0, 0, 0);
         weekName.Text = weeks.Count == 0 ? "" : T(Form(weeks.Count, "last week", "", "last " + weeks.Count + " weeks"), "последние " + weeks.Count + Form(weeks.Count, " неделя", " недели", " недель"));
+        if (byMonths) weekName.Text = months.Count == 0 ? "" : T(Form(months.Count, "last month", "", "last " + months.Count + " months"), "последние " + months.Count + Form(months.Count, " месяц", " месяца", " месяцев"));
         var split = Find<TextBlock>("WeekSplit");
         split.Inlines.Clear();
         var note = new List<string>();
-        if (weeks.Count == 0) note.Add(T("The history appears after a few readings.", "История появится, когда накопится несколько замеров."));
+        if (byMonths)
+        {
+            double max = 10;
+            foreach (object o in months) max = Math.Max(max, NumOr(Get(Obj(o), "total"), 0));
+            foreach (object o in months)
+            {
+                var m = Obj(o);
+                var from = Local(NumOr(Get(m, "from"), 0));
+                string name = from.ToString("MMMM yyyy", Culture);
+                string label = from.ToString(months.Count > 6 ? "MMM" : "MMMM", Culture);
+                AddBar(box, isRussian ? label.ToLower(Culture) : label, isRussian ? name.ToLower(Culture) : name, "month:" + NumOr(Get(m, "from"), 0), m, max, false);
+            }
+            double? since = Num(Get(Obj(Get(view, "journal")), "since"));
+            if (months.Count == 0) note.Add(T("The journal has just begun.", "Журнал только начался."));
+            else note.Add(T("100% is one whole weekly limit, a month has more than four of them.", "100% — это один целый недельный лимит, в месяце их больше четырёх.") + (since.HasValue ? T(" The journal goes back to " + Local(since.Value).ToString("MMM d, yyyy", Culture) + ".", " Журнал ведётся с " + Local(since.Value).ToString("d MMMM yyyy", Culture) + ".") : ""));
+        }
+        else if (weeks.Count == 0) note.Add(T("The history appears after a few readings.", "История появится, когда накопится несколько замеров."));
         else if (byWeeks)
         {
             double max = 10;
@@ -888,17 +1098,16 @@ partial class Panel
         {
             shift = Math.Max(0, Math.Min(shift, weeks.Count - 1));
             var w = Obj(weeks[weeks.Count - 1 - shift]);
-            double total = NumOr(Get(w, "total"), 0), mine = NumOr(Get(w, "local"), 0), max = 10;
+            double total = NumOr(Get(w, "total"), 0), max = 10;
             weekName.Text = Dates(NumOr(Get(w, "from"), 0), NumOr(Get(w, "to"), 0));
             Find<Button>("Earlier").IsEnabled = shift < weeks.Count - 1;
             Find<Button>("Later").IsEnabled = shift > 0;
             split.Inlines.Add(new Run(T(Whole(total) + " total", "всего " + Whole(total)) + "   "));
-            AddLegend(split, "Mine", About(mine) + "   ");
-            AddLegend(split, "Other", About(Math.Round(total) - Math.Round(mine)));
+            AddShares(split, Shares(w));
 
             var days = List(Get(w, "days"));
             bool isRough = false;
-            foreach (object o in days) max = Math.Max(max, NumOr(Get(Obj(o), "local"), 0) + NumOr(Get(Obj(o), "others"), 0));
+            foreach (object o in days) max = Math.Max(max, Total(Obj(o)));
             foreach (object o in days)
             {
                 var d = Obj(o);
@@ -921,7 +1130,7 @@ partial class Panel
             if (lastAt.HasValue) note.Add(T("There were no readings after " + Moment(lastAt.Value) + ", other devices may have spent more.", "После " + When(lastAt.Value) + " замеров не было, другие устройства могли потратить больше."));
             if (isRough) note.Add(T("Pale: hardly any readings, so what other devices spent is spread evenly over those days.", "Бледным: замеров почти не было, расход других устройств разложен по дням поровну."));
         }
-        if (weeks.Count > 0 && note.Count < 2) note.Add(T("Click a bar in any chart to see the details on the right.", "Нажми на столбик на любом графике, чтобы увидеть подробности справа."));
+        if (weeks.Count > 0 && note.Count < 2 && !byMonths) note.Add(T("Click a bar in any chart to see the details on the right.", "Нажми на столбик на любом графике, чтобы увидеть подробности справа."));
         Find<TextBlock>("HistoryNote").Text = string.Join(" ", note.ToArray());
         if (focused >= 0 && focused < box.Children.Count) box.Children[focused].Focus();
     }
@@ -929,16 +1138,20 @@ partial class Panel
     void AddBar(Grid box, string label, string name, string key, Dictionary<string, object> d, double max, bool isFuture)
     {
         const double Tall = 100;
-        double mine = NumOr(Get(d, "local"), 0);
-        double others = d.ContainsKey("others") ? NumOr(Get(d, "others"), 0) : NumOr(Get(d, "total"), 0) - mine;
+        var shares = Shares(d);
+        double all = 0;
+        foreach (var s in shares) all += s.Percent;
         var column = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
         if (!isFuture)
         {
-            column.Children.Add(new TextBlock { Text = Whole(mine + others), TextAlignment = TextAlignment.Center, FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
-            var theirs = Part("Other", others / max * Tall, new CornerRadius(3, 3, 0, 0));
-            if (Is(d, "isRough")) theirs.Opacity = 0.5;
-            column.Children.Add(theirs);
-            column.Children.Add(Part("Mine", mine / max * Tall, new CornerRadius(0)));
+            column.Children.Add(new TextBlock { Text = Whole(all), TextAlignment = TextAlignment.Center, FontSize = 13, Margin = new Thickness(0, 0, 0, 4) });
+            var seen = shares.FindAll(s => s.Percent / max * Tall >= 0.5);
+            for (int i = seen.Count - 1; i >= 0; i--)
+            {
+                var part = Part(seen[i].Brush, seen[i].Percent / max * Tall, new CornerRadius(i == seen.Count - 1 ? 3 : 0, i == seen.Count - 1 ? 3 : 0, 0, 0));
+                if (seen[i].Brush == "Other" && Is(d, "isRough")) part.Opacity = 0.5;
+                column.Children.Add(part);
+            }
         }
         column.Children.Add(Part("Line", 2, new CornerRadius(0)));
         var text = Note(label);
@@ -950,7 +1163,7 @@ partial class Panel
         column.Children.Add(text);
 
         var button = new Button { Content = column, Style = (Style)window.Resources["Flat"], Padding = new Thickness(0, 6, 0, 6), IsHitTestVisible = !isFuture, Focusable = !isFuture };
-        string about = name + ": " + T("this PC ", "этот компьютер ") + About(mine) + ", " + T("other devices ", "другие устройства ") + About(others);
+        string about = name + ": " + Tell(shares);
         if (!isFuture) button.ToolTip = about;
         AutomationProperties.SetName(button, isFuture ? name : about);
         if (key == picked) button.SetResourceReference(Control.BackgroundProperty, "Track");
@@ -984,6 +1197,7 @@ partial class Panel
     Dictionary<string, object> PickedStats()
     {
         if (pickedStats != null) return pickedStats;
+        foreach (object o in List(Get(view, "months"))) if (picked == "month:" + NumOr(Get(Obj(o), "from"), 0)) return Obj(Get(Obj(o), "stats"));
         foreach (object o in List(Get(view, "weeks")))
         {
             var w = Obj(o);
@@ -1000,13 +1214,15 @@ partial class Panel
     {
         string key = "five_hour";
         foreach (var t in tabs) if (t.Value.IsChecked == true) key = t.Key;
-        return picked != null ? PickedStats() : Obj(Get(Obj(Get(view, "periods")), key));
+        var stats = picked != null ? PickedStats() : Obj(Get(Obj(Get(view, "periods")), key));
+        return whose == null ? stats : Obj(Get(Obj(Get(stats, "devices")), whose));
     }
 
     // isRefresh: only the numbers are new, not the choice.
     void ShowPeriod(bool isRefresh = false)
     {
-        Find<TextBlock>("LocalTitle").Text = T("This PC", "С этого компьютера") + (picked != null ? ", " + pickedName : "");
+        string spent = Find<StackPanel>("Whose").Children.Count > 0 ? T("Spent", "Потрачено") : T("This PC", "С этого компьютера");
+        Find<TextBlock>("LocalTitle").Text = spent + (picked != null ? ", " + pickedName : "");
         if (view == null) return;
         var p = Period();
         bool ready = Is(view, "isFresh") || NumOr(Get(p, "requests"), 0) > 0;
@@ -1034,6 +1250,7 @@ partial class Panel
         var p = Period();
         var chats = List(Get(p, "chats"));
         if (!Is(view, "isFresh") && NumOr(Get(p, "requests"), 0) == 0) { box.Children.Add(Note(T("Counting. The first time takes up to a minute.", "Считаю расход. В первый раз это занимает до минуты."))); return; }
+        if (chats.Count == 0 && NumOr(Get(p, "requests"), 0) > 0) { box.Children.Add(Note(whose != null ? T("Other devices do not tell which chats these were.", "Какие это были чаты, другие устройства не сообщают.") : T("Nothing is known about the chats of that time.", "Какие это были чаты, уже неизвестно."))); return; }
         if (chats.Count == 0) { box.Children.Add(Note(T("No requests from this PC in this period.", "За это время запросов с этого компьютера не было."))); return; }
         double max = 0;
         foreach (object c in chats) max = Math.Max(max, NumOr(Get(Obj(c), "cost"), 0));
@@ -1102,6 +1319,8 @@ partial class Panel
         config["on"] = Find<CheckBox>("On").IsChecked == true;
         config["lang"] = T("en", "ru"); // the mod uses it for the texts in chats
         config["rows"] = Find<CheckBox>("RowsOn").IsChecked != true ? null : Find<RadioButton>("RowsFill").IsChecked == true ? "fill" : "lights";
+        config["device"] = deviceName;
+        config["shared"] = shared;
         config["currency"] = currency.Code;
         config["kwhPrices"] = prices;
         foreach (var r in rows) config[r.Key] = new Dictionary<string, object> { { "on", r.On.IsChecked == true }, { "limit", (int)r.Limit.Value } };
@@ -1206,16 +1425,20 @@ partial class Panel
     {
         window.UpdateLayout();
         var scroll = Find<ScrollViewer>("Scroll");
-        bool isWhole = double.IsNaN(scroll.Width); // the whole page, or the inside of a window of a certain size
-        var page = isWhole ? Find<FrameworkElement>("Page") : scroll;
-        double w = page.ActualWidth + (isWhole ? 48 : 0), h = page.ActualHeight + (isWhole ? 36 : 0), scale = isWhole ? 1.5 : 1;
+        // The whole page, or the inside of a window of a certain size.
+        if (double.IsNaN(scroll.Width)) Save(file, Find<Grid>("Page"), 24, 20, 1.5); else Save(file, scroll, 0, 0, 1);
+    }
+
+    void Save(string file, FrameworkElement what, double left, double top, double scale)
+    {
+        double w = what.ActualWidth + 2 * left, h = what.ActualHeight + 2 * top;
         var image = new RenderTargetBitmap((int)(w * scale), (int)(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-        var at = VisualTreeHelper.GetOffset(page);
+        var at = VisualTreeHelper.GetOffset(what);
         var v = new DrawingVisual();
         using (var dc = v.RenderOpen())
         {
             dc.DrawRectangle((Brush)window.Resources["Bg"], null, new Rect(0, 0, w, h));
-            dc.DrawRectangle(new VisualBrush(page) { Stretch = Stretch.None, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(at.X, at.Y, page.ActualWidth, page.ActualHeight) }, null, new Rect(isWhole ? 24 : 0, isWhole ? 20 : 0, page.ActualWidth, page.ActualHeight));
+            dc.DrawRectangle(new VisualBrush(what) { Stretch = Stretch.None, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(at.X, at.Y, what.ActualWidth, what.ActualHeight) }, null, new Rect(left, top, what.ActualWidth, what.ActualHeight));
         }
         image.Render(v);
         var png = new PngBitmapEncoder();
@@ -1248,10 +1471,21 @@ partial class Panel
             panel.isEveryChat = options.ContainsKey("--chats");
             if (options.ContainsKey("--back")) panel.shift = int.Parse(options["--back"]);
             panel.Apply(data);
-            if (options.ContainsKey("--history")) panel.Find<RadioButton>("TabWeeks").IsChecked = true;
+            if (options.ContainsKey("--history")) panel.Find<RadioButton>(options["--history"] == "months" ? "TabMonths" : "TabWeeks").IsChecked = true;
             if (options.ContainsKey("--speed")) panel.rows.Find(r => r.Key == options["--speed"]).Pick.IsChecked = true;
             if (options.ContainsKey("--hour")) ((Button)panel.Find<Canvas>("Pace").Children[int.Parse(options["--hour"])]).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             if (options.ContainsKey("--bar")) ((Button)panel.Find<Grid>("Bars").Children[int.Parse(options["--bar"])]).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (options.ContainsKey("--device")) foreach (RadioButton pick in panel.Find<StackPanel>("Whose").Children) if (AutomationProperties.GetName(pick) == options["--device"]) pick.IsChecked = true;
+            if (options.ContainsKey("--sharing"))
+            {
+                panel.shared = options["--sharing"] == "no" ? null : options["--sharing"];
+                var ask = panel.DevicesWindow();
+                ask.WindowStartupLocation = WindowStartupLocation.Manual;
+                ask.Left = -4000;
+                ask.Show();
+                panel.window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, (Action)delegate { panel.Save(options["--shot"], (FrameworkElement)ask.Content, 24, 18, 1.5); app.Shutdown(); });
+                return;
+            }
             panel.window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, (Action)delegate { panel.Shot(options["--shot"]); app.Shutdown(); });
         };
         app.Run(panel.window);
