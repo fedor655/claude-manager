@@ -2,6 +2,8 @@
 
 # Claude Manager
 
+> К сожалению, этого описания пока нет на русском. Его можно перевести самостоятельно, например встроенным переводчиком браузера.
+
 Shows the state of your Claude Code chats right in the sidebar of the Claude app, pauses them before you run out of usage, and tells how much this PC spends compared to your other devices. For Windows.
 
 ![The Claude Manager window: chats that are warm and chats that have cooled down, three limits with pause thresholds, charts of speed and acceleration, spending by day, and the most expensive chats](docs/screenshot.png)
